@@ -1,0 +1,708 @@
+/* 备忘录 · 通用工具 */
+'use strict';
+
+const $ = (s, r) => (r || document).querySelector(s);
+const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
+
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  if (attrs) for (const k in attrs) {
+    const v = attrs[k];
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k === 'html') el.innerHTML = v;
+    else if (k === 'text') el.textContent = v;
+    else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
+    else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat()) {
+    if (kid == null || kid === false) continue;
+    el.appendChild(typeof kid === 'string' ? document.createTextNode(kid) : kid);
+  }
+  return el;
+}
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function uid() {
+  const a = new Uint8Array(8); crypto.getRandomValues(a);
+  return Date.now().toString(36) + Array.from(a, b => b.toString(16).padStart(2, '0')).join('').slice(0, 10);
+}
+
+function debounce(fn, ms) {
+  let t;
+  const d = function (...args) { clearTimeout(t); t = setTimeout(() => fn.apply(this, args), ms); };
+  d.flush = () => { clearTimeout(t); fn(); };
+  d.cancel = () => clearTimeout(t);
+  return d;
+}
+
+/* ---------------- 图标（SF Symbols 风格） ---------------- */
+const ICON_PATHS = {
+  sidebar: '<rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M9.5 4.5v15M5.5 8h2M5.5 11h2"/>',
+  list: '<path d="M9 6.5h11M9 12h11M9 17.5h11"/><circle cx="4.8" cy="6.5" r="1.1" fill="currentColor"/><circle cx="4.8" cy="12" r="1.1" fill="currentColor"/><circle cx="4.8" cy="17.5" r="1.1" fill="currentColor"/>',
+  gallery: '<rect x="3.5" y="3.5" width="7.5" height="7.5" rx="2"/><rect x="13" y="3.5" width="7.5" height="7.5" rx="2"/><rect x="3.5" y="13" width="7.5" height="7.5" rx="2"/><rect x="13" y="13" width="7.5" height="7.5" rx="2"/>',
+  trash: '<path d="M4 6.5h16M9.5 6.5V4.5h5v2M6.2 6.5l.9 13a1.5 1.5 0 0 0 1.5 1.4h6.8a1.5 1.5 0 0 0 1.5-1.4l.9-13M10 10.5v6.5M14 10.5v6.5"/>',
+  compose: '<path d="M11.5 4H6.5A2.5 2.5 0 0 0 4 6.5v11A2.5 2.5 0 0 0 6.5 20h11a2.5 2.5 0 0 0 2.5-2.5v-5"/><path d="M17.6 3.6a2 2 0 0 1 2.8 2.8L12.3 14.5 8.8 15.3l.8-3.5z"/>',
+  format: '<text x="1.5" y="18" font-size="15.5" font-weight="600" fill="currentColor" stroke="none" font-family="Segoe UI, sans-serif">Aa</text>',
+  checklist: '<circle cx="5.5" cy="7" r="2.6"/><path d="M4.3 7l.9.9 1.6-1.8"/><circle cx="5.5" cy="17" r="2.6"/><path d="M11 7h10M11 17h10"/>',
+  table: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 9.5h18M3 14.8h18M9 4v16M15 4v16"/>',
+  image: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><circle cx="8.5" cy="10" r="1.6"/><path d="M21 15.5l-4.8-4.8L7 19"/>',
+  lock: '<rect x="5" y="10.5" width="14" height="10" rx="2.2"/><path d="M8.2 10.5V7.4a3.8 3.8 0 0 1 7.6 0v3.1"/>',
+  unlock: '<rect x="5" y="10.5" width="14" height="10" rx="2.2"/><path d="M8.2 10.5V7.4a3.8 3.8 0 0 1 7.3-1.5"/>',
+  share: '<path d="M12 3.5v11.5M8.2 7.2L12 3.5l3.8 3.7"/><path d="M8 10.5H6.5A1.5 1.5 0 0 0 5 12v7a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 19v-7a1.5 1.5 0 0 0-1.5-1.5H16"/>',
+  more: '<circle cx="12" cy="12" r="9"/><circle cx="8" cy="12" r=".9" fill="currentColor"/><circle cx="12" cy="12" r=".9" fill="currentColor"/><circle cx="16" cy="12" r=".9" fill="currentColor"/>',
+  dots: '<circle cx="6" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="1.4" fill="currentColor" stroke="none"/>',
+  search: '<circle cx="10.8" cy="10.8" r="6.3"/><path d="M15.5 15.5l4.8 4.8"/>',
+  xfill: '<circle cx="12" cy="12" r="9" fill="currentColor" stroke="none"/><path d="M9 9l6 6M15 9l-6 6" stroke="var(--xfill-x, #fff)"/>',
+  x: '<path d="M6 6l12 12M18 6L6 18"/>',
+  chevR: '<path d="M9.5 5.5L16 12l-6.5 6.5"/>',
+  chevD: '<path d="M5.5 9.5L12 16l6.5-6.5"/>',
+  chevU: '<path d="M5.5 14.5L12 8l6.5 6.5"/>',
+  chevL: '<path d="M14.5 5.5L8 12l6.5 6.5"/>',
+  folder: '<path d="M3 7.2A2.2 2.2 0 0 1 5.2 5h3.9l2 2.2h7.7A2.2 2.2 0 0 1 21 9.4v8.4a2.2 2.2 0 0 1-2.2 2.2H5.2A2.2 2.2 0 0 1 3 17.8z"/>',
+  smart: '<path d="M3 7.2A2.2 2.2 0 0 1 5.2 5h3.9l2 2.2h7.7A2.2 2.2 0 0 1 21 9.4v8.4a2.2 2.2 0 0 1-2.2 2.2H5.2A2.2 2.2 0 0 1 3 17.8z"/><circle cx="12" cy="13.6" r="2.1"/><path d="M12 9.8v1.3M12 16.1v1.3M8.2 13.6h1.3M14.5 13.6h1.3"/>',
+  tray: '<path d="M3.5 13.5L6.3 5.5h11.4l2.8 8v4.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M3.5 13.5h4.8l1.2 2.2h5l1.2-2.2h4.8"/>',
+  pin: '<path d="M9 3.8h6l-.9 5.6 3.4 3.3v1.6H6.5v-1.6l3.4-3.3z"/><path d="M12 14.3v6.2"/>',
+  pinOff: '<path d="M9 3.8h6l-.9 5.6 3.4 3.3v1.6H6.5v-1.6l3.4-3.3z"/><path d="M12 14.3v6.2M4 4l16 16"/>',
+  hash: '<path d="M5 9h15M4 15h15M10.5 3.5l-2 17M15.5 3.5l-2 17"/>',
+  gear: '<circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.6M12 18.6v2.6M2.8 12h2.6M18.6 12h2.6M5.5 5.5l1.8 1.8M16.7 16.7l1.8 1.8M5.5 18.5l1.8-1.8M16.7 7.3l1.8-1.8"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  folderPlus: '<path d="M3 7.2A2.2 2.2 0 0 1 5.2 5h3.9l2 2.2h7.7A2.2 2.2 0 0 1 21 9.4v8.4a2.2 2.2 0 0 1-2.2 2.2H5.2A2.2 2.2 0 0 1 3 17.8z"/><path d="M12 10.5v6M9 13.5h6"/>',
+  recover: '<path d="M9 14.5L4 9.5l5-5"/><path d="M4 9.5h10.5a5.5 5.5 0 0 1 0 11H12"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  link: '<path d="M10 14a4 4 0 0 0 5.66 0l3.17-3.17a4 4 0 0 0-5.66-5.66l-1.1 1.1"/><path d="M14 10a4 4 0 0 0-5.66 0l-3.17 3.17a4 4 0 0 0 5.66 5.66l1.1-1.1"/>',
+  divider: '<path d="M3 12h18"/><path d="M7 7.5h10M7 16.5h10" opacity=".35"/>',
+  doc: '<path d="M7 3.5h6.5L18.5 8.5v11a1.5 1.5 0 0 1-1.5 1.5H7a1.5 1.5 0 0 1-1.5-1.5v-14A1.5 1.5 0 0 1 7 3.5z"/><path d="M13.5 3.5v5h5M9 13h6M9 16.5h6"/>',
+  copy: '<rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V5.5a2 2 0 0 0-2-2h-8a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h3"/>',
+  print: '<path d="M7 9V3.5h10V9"/><rect x="3.5" y="9" width="17" height="8" rx="2"/><path d="M7 14.5h10v6H7z"/>',
+  move: '<path d="M3 7.2A2.2 2.2 0 0 1 5.2 5h3.9l2 2.2h7.7A2.2 2.2 0 0 1 21 9.4v8.4a2.2 2.2 0 0 1-2.2 2.2H5.2A2.2 2.2 0 0 1 3 17.8z"/><path d="M9 13.5h6M12.8 11.2l2.3 2.3-2.3 2.3"/>',
+  note: '<rect x="4.5" y="3" width="15" height="18" rx="2.5"/><path d="M8 8h8M8 12h8M8 16h5"/>',
+  lines: '<rect x="3.5" y="3.5" width="17" height="17" rx="2.5"/><path d="M3.5 9h17M3.5 14.5h17"/>',
+  grid: '<rect x="3.5" y="3.5" width="17" height="17" rx="2.5"/><path d="M3.5 9.2h17M3.5 14.8h17M9.2 3.5v17M14.8 3.5v17"/>',
+  collapse: '<path d="M7 9l5-5 5 5M7 15l5 5 5-5"/>',
+  expand: '<path d="M7 4l5 5 5-5M7 20l5-5 5 5"/>',
+  calc: '<rect x="5" y="3" width="14" height="18" rx="2.5"/><path d="M8 7h8M8.5 12h1M11.5 12h1M14.5 12h1M8.5 15.5h1M11.5 15.5h1M14.5 15.5h1"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.6v.1"/>',
+  key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l2.5 2.5M14 9l2 2"/>',
+  download: '<path d="M12 3.5v12M7.5 11l4.5 4.5 4.5-4.5M4.5 19.5h15"/>',
+  upload: '<path d="M12 15.5v-12M7.5 8L12 3.5 16.5 8M4.5 19.5h15"/>',
+  rename: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',
+  checkCircle: '<circle cx="12" cy="12" r="9"/><path d="M8 12.3l2.8 2.8L16.5 9"/>',
+  circle: '<circle cx="12" cy="12" r="9"/>',
+  strike: '<path d="M4 12h16M16 7.5c-.6-1.6-2.2-2.5-4.3-2.5-2.4 0-4.2 1.3-4.2 3.2 0 1.2.7 2 1.8 2.6M8 16.5c.6 1.6 2.3 2.5 4.3 2.5 2.6 0 4.2-1.3 4.2-3.2 0-.5-.1-.9-.3-1.3"/>',
+  indentR: '<path d="M10 6h10M10 12h10M10 18h10M4 9l3 3-3 3"/>',
+  indentL: '<path d="M10 6h10M10 12h10M10 18h10M7 9l-3 3 3 3"/>',
+};
+
+function icon(name, cls) {
+  return '<svg class="ic ' + (cls || '') + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (ICON_PATHS[name] || '') + '</svg>';
+}
+
+/* ---------------- 日期 ---------------- */
+const WEEK = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+const pad2 = n => String(n).padStart(2, '0');
+function startOfDay(t) { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); }
+function hm(d) { return pad2(d.getHours()) + ':' + pad2(d.getMinutes()); }
+
+function fmtListDate(ts) {
+  const d = new Date(ts), today = startOfDay(Date.now()), day = startOfDay(ts);
+  const diff = Math.round((today - day) / 86400000);
+  if (diff <= 0) return hm(d);
+  if (diff === 1) return '昨天';
+  if (diff < 7) return WEEK[d.getDay()];
+  return d.getFullYear() + '/' + (d.getMonth() + 1) + '/' + d.getDate();
+}
+
+function fmtFull(ts) {
+  const d = new Date(ts);
+  return d.getFullYear() + '年' + (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + hm(d);
+}
+
+function dateGroup(ts) {
+  const today = startOfDay(Date.now()), day = startOfDay(ts);
+  const diff = Math.round((today - day) / 86400000);
+  const d = new Date(ts), now = new Date();
+  if (diff <= 0) return { key: 'd0', label: '今天' };
+  if (diff === 1) return { key: 'd1', label: '昨天' };
+  if (diff < 7) return { key: 'd7', label: '过去 7 天' };
+  if (diff < 30) return { key: 'd30', label: '过去 30 天' };
+  if (d.getFullYear() === now.getFullYear()) return { key: 'm' + d.getMonth(), label: (d.getMonth() + 1) + '月' };
+  return { key: 'y' + d.getFullYear(), label: d.getFullYear() + '年' };
+}
+
+/* ---------------- 文本提取 ---------------- */
+const BLOCK_TAGS = new Set(['DIV', 'P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'BLOCKQUOTE', 'TR', 'PRE', 'UL', 'OL', 'TABLE', 'HR']);
+
+function htmlToText(html) {
+  const t = document.createElement('template');
+  t.innerHTML = html || '';
+  let out = '';
+  (function walk(n) {
+    for (let c = n.firstChild; c; c = c.nextSibling) {
+      if (c.nodeType === 3) { out += c.nodeValue; continue; }
+      if (c.nodeType !== 1) continue;
+      const tag = c.tagName;
+      if (tag === 'BR') { out += '\n'; continue; }
+      if (tag === 'IMG') continue;
+      if (c.classList && c.classList.contains('math-res')) { out += c.textContent; continue; }
+      const block = BLOCK_TAGS.has(tag);
+      if (block && out && !out.endsWith('\n')) out += '\n';
+      walk(c);
+      if (tag === 'TD' || tag === 'TH') out += '\t';
+      if (block && !out.endsWith('\n')) out += '\n';
+    }
+  })(t.content);
+  return out.replace(/\u00a0/g, ' ').replace(/\u200b/g, '');
+}
+
+function titleAndPreview(text) {
+  const lines = text.split('\n').map(s => s.trim()).filter(Boolean);
+  return { title: (lines[0] || '').slice(0, 120), preview: (lines[1] || '').slice(0, 160) };
+}
+
+const TAG_RE = /(^|[\s(（,，。;；:：])#([\p{L}\p{N}_\-\/]+)/gu;
+function extractTags(text) {
+  const set = new Set();
+  let m; TAG_RE.lastIndex = 0;
+  while ((m = TAG_RE.exec(text))) set.add(m[2].toLowerCase());
+  return Array.from(set);
+}
+
+/* ---------------- 粘贴内容清理 ---------------- */
+function sanitizeHtml(html) {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const out = document.createDocumentFragment();
+  const INLINE = { B: 'b', STRONG: 'b', I: 'i', EM: 'i', U: 'u', S: 'strike', STRIKE: 'strike', DEL: 'strike' };
+  function conv(node, parent) {
+    for (let c = node.firstChild; c; c = c.nextSibling) {
+      if (c.nodeType === 3) { parent.appendChild(document.createTextNode(c.nodeValue.replace(/[\r\n]+/g, ' '))); continue; }
+      if (c.nodeType !== 1) continue;
+      const tag = c.tagName;
+      if (/^(SCRIPT|STYLE|META|LINK|TITLE|HEAD|NOSCRIPT|IFRAME|OBJECT|svg|SVG|BUTTON|INPUT|SELECT|TEXTAREA)$/.test(tag)) continue;
+      let el = null;
+      if (INLINE[tag]) el = document.createElement(INLINE[tag]);
+      else if (tag === 'SPAN' || tag === 'FONT') {
+        const st = c.getAttribute('style') || '';
+        if (/font-weight:\s*(bold|[6-9]00)/.test(st)) el = document.createElement('b');
+        else if (/font-style:\s*italic/.test(st)) el = document.createElement('i');
+      }
+      else if (tag === 'A') {
+        const href = c.getAttribute('href') || '';
+        if (/^(https?:|mailto:)/i.test(href)) { el = document.createElement('a'); el.href = href; }
+      }
+      else if (tag === 'H1') el = document.createElement('h2');
+      else if (tag === 'H2') el = document.createElement('h2');
+      else if (/^H[3-6]$/.test(tag)) el = document.createElement('h3');
+      else if (tag === 'P' || tag === 'DIV' || tag === 'SECTION' || tag === 'ARTICLE' || tag === 'HEADER' || tag === 'FOOTER') el = document.createElement('div');
+      else if (tag === 'PRE') {
+        c.textContent.split(/\r?\n/).forEach(line => parent.appendChild(h('div', { class: 'mono' }, line || h('br'))));
+        continue;
+      }
+      else if (tag === 'CODE') { el = document.createElement('span'); }
+      else if (tag === 'BLOCKQUOTE') el = document.createElement('blockquote');
+      else if (tag === 'UL') { el = document.createElement('ul'); el.className = 'bullet'; }
+      else if (tag === 'OL') el = document.createElement('ol');
+      else if (tag === 'LI') el = document.createElement('li');
+      else if (tag === 'TABLE') el = document.createElement('table');
+      else if (tag === 'TBODY' || tag === 'THEAD' || tag === 'TFOOT') { conv(c, parent); continue; }
+      else if (tag === 'TR') el = document.createElement('tr');
+      else if (tag === 'TD' || tag === 'TH') el = document.createElement('td');
+      else if (tag === 'BR') { parent.appendChild(document.createElement('br')); continue; }
+      else if (tag === 'HR') { parent.appendChild(document.createElement('hr')); continue; }
+      else if (tag === 'IMG') {
+        const src = c.getAttribute('src') || '';
+        if (/^(https?:|data:image\/)/i.test(src)) { const im = document.createElement('img'); im.setAttribute('src', src); parent.appendChild(im); }
+        continue;
+      }
+      if (el) {
+        if (el.tagName === 'TABLE') { const tb = document.createElement('tbody'); el.appendChild(tb); conv(c, tb); }
+        else conv(c, el);
+        parent.appendChild(el);
+      } else conv(c, parent);
+    }
+  }
+  conv(doc.body, out);
+  const box = document.createElement('div');
+  box.appendChild(out);
+  return box.innerHTML;
+}
+
+/* ---------------- Markdown ---------------- */
+function inlineToMd(node) {
+  let s = '';
+  for (let c = node.firstChild; c; c = c.nextSibling) {
+    if (c.nodeType === 3) { s += c.nodeValue.replace(/\u00a0/g, ' ').replace(/\u200b/g, ''); continue; }
+    if (c.nodeType !== 1) continue;
+    const t = c.tagName, inner = () => inlineToMd(c);
+    if (t === 'BR') s += '  \n';
+    else if (t === 'B' || t === 'STRONG') { const x = inner(); s += x.trim() ? '**' + x + '**' : x; }
+    else if (t === 'I' || t === 'EM') { const x = inner(); s += x.trim() ? '*' + x + '*' : x; }
+    else if (t === 'STRIKE' || t === 'S' || t === 'DEL') { const x = inner(); s += x.trim() ? '~~' + x + '~~' : x; }
+    else if (t === 'MARK') { const x = inner(); s += x.trim() ? '==' + x + '==' : x; }
+    else if (t === 'A') {
+      const href = c.getAttribute('href') || '';
+      if (/^https?:|^mailto:/.test(href)) s += '[' + inner() + '](' + href + ')';
+      else s += inner();
+    }
+    else if (t === 'IMG') s += '![](' + (c.getAttribute('data-file') || c.getAttribute('src') || '') + ')';
+    else s += inner();
+  }
+  return s;
+}
+
+function htmlToMarkdown(html) {
+  const t = document.createElement('template');
+  t.innerHTML = html;
+  const out = [];
+  let inCode = false;
+  const closeCode = () => { if (inCode) { out.push('```'); inCode = false; } };
+  function list(el, depth) {
+    const type = el.tagName === 'OL' ? 'ol' : (el.classList.contains('checklist') ? 'check' : 'ul');
+    let n = 1;
+    for (const li of el.children) {
+      if (li.tagName === 'UL' || li.tagName === 'OL') { list(li, depth + 1); continue; }
+      if (li.tagName !== 'LI') continue;
+      const ind = '    '.repeat(depth);
+      const clone = li.cloneNode(true);
+      $$('ul,ol', clone).forEach(x => x.remove());
+      const text = inlineToMd(clone).trim();
+      const mark = type === 'ol' ? (n++) + '. ' : type === 'check' ? (li.getAttribute('data-checked') === 'true' ? '- [x] ' : '- [ ] ') : '- ';
+      out.push(ind + mark + text);
+      for (const sub of li.children) if (sub.tagName === 'UL' || sub.tagName === 'OL') list(sub, depth + 1);
+    }
+  }
+  for (const el of t.content.children) {
+    const tag = el.tagName;
+    if (tag === 'DIV' && el.classList.contains('mono')) {
+      if (!inCode) { out.push('```'); inCode = true; }
+      out.push(el.textContent.replace(/\u00a0/g, ' '));
+      continue;
+    }
+    closeCode();
+    if (tag === 'H1') out.push('# ' + inlineToMd(el).trim());
+    else if (tag === 'H2') out.push('## ' + inlineToMd(el).trim());
+    else if (tag === 'H3') out.push('### ' + inlineToMd(el).trim());
+    else if (tag === 'UL' || tag === 'OL') list(el, 0);
+    else if (tag === 'BLOCKQUOTE') {
+      const txt = htmlToText(el.innerHTML).trim() ? inlineToMd(el).split('\n') : [''];
+      txt.forEach(l => out.push('> ' + l.trim()));
+    }
+    else if (tag === 'HR') out.push('---');
+    else if (tag === 'TABLE') {
+      const rows = $$('tr', el).map(tr => $$('td,th', tr).map(td => inlineToMd(td).replace(/\|/g, '\\|').replace(/\n/g, ' ').trim()));
+      if (rows.length) {
+        const cols = Math.max(...rows.map(r => r.length));
+        rows.forEach((r, i) => {
+          while (r.length < cols) r.push('');
+          out.push('| ' + r.join(' | ') + ' |');
+          if (i === 0) out.push('|' + ' --- |'.repeat(cols));
+        });
+      }
+    }
+    else {
+      const line = inlineToMd(el);
+      out.push(line.trim() ? line.replace(/\s+$/, '') : '');
+    }
+  }
+  closeCode();
+  return out.join('\n').replace(/\n{3,}/g, '\n\n') + '\n';
+}
+
+function mdInline(s) {
+  s = esc(s);
+  s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (m, alt, src) => /^https?:/.test(src) ? '<img src="' + src + '">' : m);
+  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, txt, href) => /^(https?:|mailto:)/.test(href) ? '<a href="' + href + '">' + txt + '</a>' : txt);
+  s = s.replace(/\*\*(.+?)\*\*|__(.+?)__/g, (m, a, b) => '<b>' + (a || b) + '</b>');
+  s = s.replace(/(^|[^*])\*([^*\s][^*]*?)\*/g, '$1<i>$2</i>');
+  s = s.replace(/(^|\W)_([^_\s][^_]*?)_(?=\W|$)/g, '$1<i>$2</i>');
+  s = s.replace(/~~(.+?)~~/g, '<strike>$1</strike>');
+  s = s.replace(/==(.+?)==/g, '<mark class="hl-orange">$1</mark>');
+  s = s.replace(/`([^`]+)`/g, '$1');
+  return s;
+}
+
+function markdownToHtml(md) {
+  const lines = md.replace(/\r\n?/g, '\n').split('\n');
+  const out = [];
+  const stack = []; // {type, indent, el-string parts}
+  let i = 0;
+  const closeLists = (toIndent) => {
+    while (stack.length && stack[stack.length - 1].indent >= toIndent) {
+      const s = stack.pop();
+      out.push(s.type === 'ol' ? '</ol>' : '</ul>');
+    }
+  };
+  while (i < lines.length) {
+    let line = lines[i];
+    if (/^\s*```/.test(line)) {
+      closeLists(0);
+      i++;
+      while (i < lines.length && !/^\s*```/.test(lines[i])) { out.push('<div class="mono">' + (esc(lines[i]) || '<br>') + '</div>'); i++; }
+      i++; continue;
+    }
+    const lm = line.match(/^(\s*)([-*+]|\d+[.)])\s+(\[[ xX]\]\s+)?(.*)$/);
+    if (lm) {
+      const indent = lm[1].replace(/\t/g, '    ').length;
+      const type = lm[3] ? 'check' : /\d/.test(lm[2]) ? 'ol' : 'ul';
+      while (stack.length && (stack[stack.length - 1].indent > indent || (stack[stack.length - 1].indent === indent && stack[stack.length - 1].type !== type))) {
+        const s = stack.pop(); out.push(s.type === 'ol' ? '</ol>' : '</ul>');
+      }
+      if (!stack.length || stack[stack.length - 1].indent < indent) {
+        stack.push({ type, indent });
+        out.push(type === 'ol' ? '<ol>' : type === 'check' ? '<ul class="checklist">' : '<ul class="' + (lm[2] === '-' ? 'dash' : 'bullet') + '">');
+      }
+      const checked = lm[3] && /x/i.test(lm[3]);
+      out.push('<li' + (type === 'check' ? ' data-checked="' + (checked ? 'true' : 'false') + '"' : '') + '>' + (mdInline(lm[4]) || '<br>') + '</li>');
+      i++; continue;
+    }
+    closeLists(0);
+    if (/^\s*$/.test(line)) { i++; continue; }
+    let m;
+    if ((m = line.match(/^#\s+(.*)$/))) out.push('<h1>' + mdInline(m[1]) + '</h1>');
+    else if ((m = line.match(/^##\s+(.*)$/))) out.push('<h2>' + mdInline(m[1]) + '</h2>');
+    else if ((m = line.match(/^#{3,6}\s+(.*)$/))) out.push('<h3>' + mdInline(m[1]) + '</h3>');
+    else if (/^\s*([-*_])\s*\1\s*\1[\s\1]*$/.test(line)) out.push('<hr>');
+    else if (/^\s*>/.test(line)) {
+      const q = [];
+      while (i < lines.length && /^\s*>/.test(lines[i])) { q.push(mdInline(lines[i].replace(/^\s*>\s?/, ''))); i++; }
+      out.push('<blockquote>' + q.join('<br>') + '</blockquote>');
+      continue;
+    }
+    else if (/^\s*\|.*\|\s*$/.test(line)) {
+      const rows = [];
+      while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) {
+        if (!/^\s*\|[\s:|-]+\|\s*$/.test(lines[i])) rows.push(lines[i].trim().slice(1, -1).split(/(?<!\\)\|/).map(c => mdInline(c.trim().replace(/\\\|/g, '|'))));
+        i++;
+      }
+      out.push('<table><tbody>' + rows.map(r => '<tr>' + r.map(c => '<td>' + (c || '<br>') + '</td>').join('') + '</tr>').join('') + '</tbody></table>');
+      continue;
+    }
+    else out.push('<div>' + mdInline(line.replace(/\s{2,}$/, '')) + '</div>');
+    i++;
+  }
+  closeLists(0);
+  return out.join('');
+}
+
+function textToHtml(text) {
+  const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  while (lines.length && !lines[0].trim()) lines.shift();
+  return lines.map((l, i) => (i === 0 ? '<h1>' : '<div>') + (esc(l) || '<br>') + (i === 0 ? '</h1>' : '</div>')).join('') || '<h1><br></h1>';
+}
+
+/* ---------------- 数学计算（数学备忘录） ---------------- */
+const MathEval = (function () {
+  const FUNCS = {
+    sqrt: Math.sqrt, abs: Math.abs, round: Math.round, floor: Math.floor, ceil: Math.ceil,
+    sin: x => Math.sin(x), cos: x => Math.cos(x), tan: x => Math.tan(x),
+    asin: Math.asin, acos: Math.acos, atan: Math.atan,
+    log: Math.log10, lg: Math.log10, ln: Math.log, exp: Math.exp,
+    min: Math.min, max: Math.max,
+  };
+  const CONSTS = { pi: Math.PI, 'π': Math.PI, e: Math.E };
+  function tokenize(s) {
+    const toks = []; let i = 0;
+    s = s.replace(/[×xX](?=\s*[\d(])/g, '*').replace(/÷/g, '/').replace(/（/g, '(').replace(/）/g, ')').replace(/，/g, ',').replace(/−/g, '-');
+    while (i < s.length) {
+      const c = s[i];
+      if (/\s/.test(c)) { i++; continue; }
+      let m = s.slice(i).match(/^(\d[\d,]*(\.\d+)?|\.\d+)([eE][-+]?\d+)?/);
+      if (m) {
+        const raw = m[0];
+        if (/,\d{1,2}(?!\d)|,\d{4,}/.test(raw)) throw new Error('num');
+        toks.push({ t: 'n', v: parseFloat(raw.replace(/,/g, '')) }); i += raw.length; continue;
+      }
+      m = s.slice(i).match(/^[\p{L}_][\p{L}\p{N}_]*/u);
+      if (m) { toks.push({ t: 'id', v: m[0] }); i += m[0].length; continue; }
+      if ('+-*/^%(),!√'.includes(c)) { toks.push({ t: 'op', v: c }); i++; continue; }
+      throw new Error('char');
+    }
+    return toks;
+  }
+  function evaluate(src, vars) {
+    const toks = tokenize(src); let p = 0;
+    const peek = () => toks[p], next = () => toks[p++];
+    const isOp = (v) => toks[p] && toks[p].t === 'op' && toks[p].v === v;
+    function expr() {
+      let v = term();
+      while (isOp('+') || isOp('-')) { const o = next().v; const r = term(); v = o === '+' ? v + r : v - r; }
+      return v;
+    }
+    function term() {
+      let v = unary();
+      for (;;) {
+        if (isOp('*') || isOp('/')) { const o = next().v; const r = unary(); v = o === '*' ? v * r : v / r; }
+        else if (peek() && (peek().t === 'n' || peek().t === 'id' || isOp('(') || isOp('√'))) { v *= unary(); }
+        else break;
+      }
+      return v;
+    }
+    function unary() {
+      if (isOp('-')) { next(); return -unary(); }
+      if (isOp('+')) { next(); return unary(); }
+      if (isOp('√')) { next(); return Math.sqrt(unary()); }
+      return power();
+    }
+    function power() {
+      const b = postfix();
+      if (isOp('^')) { next(); return Math.pow(b, unary()); }
+      return b;
+    }
+    function postfix() {
+      let v = primary();
+      for (;;) {
+        if (isOp('%')) { next(); v = v / 100; }
+        else if (isOp('!')) { next(); if (v < 0 || v > 170 || v !== Math.floor(v)) throw new Error('fact'); let f = 1; for (let k = 2; k <= v; k++) f *= k; v = f; }
+        else break;
+      }
+      return v;
+    }
+    function primary() {
+      const tk = next();
+      if (!tk) throw new Error('eof');
+      if (tk.t === 'n') return tk.v;
+      if (tk.t === 'op' && tk.v === '(') { const v = expr(); if (!isOp(')')) throw new Error(')'); next(); return v; }
+      if (tk.t === 'id') {
+        const name = tk.v, lname = name.toLowerCase();
+        if (FUNCS[lname] && isOp('(')) {
+          next(); const args = [];
+          if (!isOp(')')) { args.push(expr()); while (isOp(',')) { next(); args.push(expr()); } }
+          if (!isOp(')')) throw new Error(')'); next();
+          return FUNCS[lname].apply(null, args);
+        }
+        if (vars && Object.prototype.hasOwnProperty.call(vars, name)) return vars[name];
+        if (CONSTS[lname] != null) return CONSTS[lname];
+        throw new Error('var');
+      }
+      throw new Error('tok');
+    }
+    const v = expr();
+    if (p < toks.length) throw new Error('trail');
+    if (!isFinite(v)) throw new Error('nan');
+    return { value: v, hasOp: toks.some(t => t.t === 'op' && t.v !== '(' && t.v !== ')') || toks.some(t => t.t === 'id') || toks.length > 1 };
+  }
+  function format(v) {
+    if (Math.abs(v) >= 1e15 || (Math.abs(v) < 1e-9 && v !== 0)) return v.toPrecision(10).replace(/\.?0+e/, 'e');
+    const r = parseFloat(v.toPrecision(12));
+    return Number.isInteger(r) ? String(r) : String(r);
+  }
+  const ASSIGN_RE = /^\s*([\p{L}_][\p{L}\p{N}_]*)\s*=\s*([^=]+?)\s*$/u;
+  // 从多行文本中收集变量（只用当前行之前的行）
+  function collectVars(lines) {
+    const vars = {};
+    for (const line of lines) {
+      const m = line.match(ASSIGN_RE);
+      if (!m || CONSTS[m[1].toLowerCase()] != null || FUNCS[m[1].toLowerCase()]) continue;
+      try { vars[m[1]] = evaluate(m[2], vars).value; } catch (e) { }
+    }
+    return vars;
+  }
+  // 如果这一行以“=”结尾并且左边是可计算的式子，返回结果字符串
+  function lineResult(line, prevLines) {
+    const m = line.match(/^(.*?)=\s*$/);
+    if (!m) return null;
+    let exprStr = m[1];
+    const cut = Math.max(exprStr.lastIndexOf(':'), exprStr.lastIndexOf('：'));
+    if (cut >= 0) exprStr = exprStr.slice(cut + 1);
+    if (!exprStr.trim()) return null;
+    try {
+      const r = evaluate(exprStr, collectVars(prevLines));
+      if (!r.hasOp) return null;
+      return format(r.value);
+    } catch (e) { return null; }
+  }
+  return { evaluate, format, lineResult, collectVars };
+})();
+
+/* ---------------- 提示、菜单、对话框 ---------------- */
+const UI = (function () {
+  let openMenus = [];
+  let tipTimer = null;
+
+  function closeMenus(depth) {
+    depth = depth || 0;
+    while (openMenus.length > depth) {
+      const m = openMenus.pop();
+      m.el.remove();
+      if (m.onClose) m.onClose();
+    }
+  }
+
+  function placeAt(el, x, y, opts) {
+    opts = opts || {};
+    const vw = window.innerWidth, vh = window.innerHeight;
+    const r = el.getBoundingClientRect();
+    let left = x, top = y;
+    if (opts.alignRight) left = x - r.width;
+    if (left + r.width > vw - 6) left = opts.flipX != null ? opts.flipX - r.width : vw - r.width - 6;
+    if (top + r.height > vh - 6) top = opts.flipY != null ? Math.max(6, opts.flipY - r.height) : Math.max(6, vh - r.height - 6);
+    el.style.left = Math.max(6, left) + 'px';
+    el.style.top = Math.max(6, top) + 'px';
+  }
+
+  // items: [{label, icon, shortcut, checked, disabled, danger, action, submenu, sep, header}]
+  function menu(items, x, y, opts) {
+    opts = opts || {};
+    const depth = opts.depth || 0;
+    closeMenus(depth);
+    const el = h('div', { class: 'menu' + (opts.cls ? ' ' + opts.cls : ''), role: 'menu' });
+    let anyIcon = items.some(it => it && (it.icon || it.checked != null));
+    items.filter(Boolean).forEach(it => {
+      if (it.sep) { el.appendChild(h('div', { class: 'menu-sep' })); return; }
+      if (it.header) { el.appendChild(h('div', { class: 'menu-header', text: it.header })); return; }
+      if (it.custom) { el.appendChild(it.custom); return; }
+      const row = h('div', { class: 'menu-item' + (it.disabled ? ' disabled' : '') + (it.danger ? ' danger' : '') + (it.submenu ? ' has-sub' : '') });
+      if (anyIcon) row.appendChild(h('span', { class: 'mi-icon', html: it.checked ? icon('check') : (it.icon ? icon(it.icon) : '') }));
+      row.appendChild(h('span', { class: 'mi-label' + (it.labelCls ? ' ' + it.labelCls : ''), text: it.label }));
+      if (it.shortcut) row.appendChild(h('span', { class: 'mi-short', text: it.shortcut }));
+      if (it.submenu) row.appendChild(h('span', { class: 'mi-sub', html: icon('chevR') }));
+      if (!it.disabled) {
+        if (it.submenu) {
+          const openSub = () => {
+            const rr = row.getBoundingClientRect();
+            const sub = typeof it.submenu === 'function' ? it.submenu() : it.submenu;
+            menu(sub, rr.right - 4, rr.top - 6, { depth: depth + 1, flipX: rr.left + 4 });
+          };
+          row.addEventListener('mouseenter', openSub);
+          row.addEventListener('click', openSub);
+        } else {
+          row.addEventListener('mouseenter', () => closeMenus(depth + 1));
+          row.addEventListener('click', (e) => { e.stopPropagation(); closeMenus(0); if (it.action) it.action(); });
+        }
+      }
+      el.appendChild(row);
+    });
+    el.addEventListener('mousedown', e => e.preventDefault());
+    $('#popover-layer').appendChild(el);
+    placeAt(el, x, y, opts);
+    openMenus.push({ el, onClose: opts.onClose });
+    return el;
+  }
+
+  function menuFor(btn, items, opts) {
+    const r = btn.getBoundingClientRect();
+    opts = Object.assign({ flipY: r.top - 4 }, opts || {});
+    if (opts.alignRight) return menu(items, r.right, r.bottom + 4, opts);
+    return menu(items, r.left, r.bottom + 4, opts);
+  }
+
+  // 自由内容的弹出面板
+  function popover(content, anchor, opts) {
+    opts = opts || {};
+    closeMenus(0);
+    const el = h('div', { class: 'menu popover' + (opts.cls ? ' ' + opts.cls : '') });
+    el.appendChild(content);
+    if (!opts.allowFocus) el.addEventListener('mousedown', e => { if (!e.target.closest('input,textarea,select')) e.preventDefault(); });
+    $('#popover-layer').appendChild(el);
+    if (anchor instanceof Element) {
+      const r = anchor.getBoundingClientRect();
+      placeAt(el, opts.alignRight ? r.right : r.left, r.bottom + 6, { alignRight: opts.alignRight, flipY: r.top - 6 });
+    } else placeAt(el, anchor.x, anchor.y, { flipY: anchor.flipY });
+    openMenus.push({ el, onClose: opts.onClose });
+    return el;
+  }
+
+  function isMenuOpen() { return openMenus.length > 0; }
+
+  document.addEventListener('mousedown', (e) => {
+    if (openMenus.length && !e.target.closest('.menu')) closeMenus(0);
+  }, true);
+  window.addEventListener('blur', () => closeMenus(0));
+  window.addEventListener('resize', () => closeMenus(0));
+
+  /* ---- 对话框 ---- */
+  function modal(opts) {
+    return new Promise((resolve) => {
+      const layer = $('#modal-layer');
+      const back = h('div', { class: 'modal-back' });
+      const box = h('div', { class: 'modal' + (opts.wide ? ' wide' : '') + (opts.cls ? ' ' + opts.cls : '') });
+      if (opts.icon) box.appendChild(h('div', { class: 'modal-icon', html: icon(opts.icon) }));
+      if (opts.title) box.appendChild(h('div', { class: 'modal-title', text: opts.title }));
+      if (opts.message) box.appendChild(h('div', { class: 'modal-msg', text: opts.message }));
+      if (opts.body) box.appendChild(opts.body);
+      const btns = h('div', { class: 'modal-btns' + ((opts.buttons || []).length > 2 ? ' vertical' : '') });
+      let done = false;
+      const finish = (val) => {
+        if (done) return;
+        if (opts.validate && val !== null && val !== false) {
+          const err = opts.validate(val);
+          if (err) { const m = box.querySelector('.modal-err') || box.insertBefore(h('div', { class: 'modal-err' }), btns); m.textContent = err; return; }
+        }
+        done = true;
+        back.classList.add('closing');
+        setTimeout(() => back.remove(), 120);
+        document.removeEventListener('keydown', onKey, true);
+        resolve(val);
+      };
+      (opts.buttons || [{ label: '好', value: true, primary: true }]).forEach(b => {
+        btns.appendChild(h('button', {
+          class: 'modal-btn' + (b.primary ? ' primary' : '') + (b.danger ? ' danger' : ''),
+          text: b.label,
+          onclick: () => finish(typeof b.value === 'function' ? b.value() : b.value),
+        }));
+      });
+      box.appendChild(btns);
+      back.appendChild(box);
+      layer.appendChild(back);
+      const onKey = (e) => {
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(opts.cancelValue !== undefined ? opts.cancelValue : null); }
+        else if (e.key === 'Enter' && !e.shiftKey && e.target.tagName !== 'TEXTAREA' && !e.isComposing) {
+          const p = (opts.buttons || []).find(b => b.primary);
+          if (p) { e.preventDefault(); e.stopPropagation(); finish(typeof p.value === 'function' ? p.value() : p.value); }
+        }
+      };
+      document.addEventListener('keydown', onKey, true);
+      back.addEventListener('mousedown', (e) => { if (e.target === back && opts.dismissable !== false) finish(opts.cancelValue !== undefined ? opts.cancelValue : null); });
+      box._finish = finish;
+      setTimeout(() => { const f = box.querySelector('[autofocus], input, textarea, select'); if (f) { f.focus(); if (f.select) f.select(); } else { const p = box.querySelector('.modal-btn.primary'); if (p) p.focus(); } }, 30);
+      if (opts.onOpen) opts.onOpen(box, finish);
+    });
+  }
+
+  function confirm(title, message, okLabel, danger) {
+    return modal({ title, message, buttons: [{ label: '取消', value: false }, { label: okLabel || '好', value: true, primary: true, danger }] , cancelValue: false });
+  }
+
+  function prompt(title, message, value, okLabel, placeholder) {
+    const input = h('input', { class: 'modal-input', type: 'text', value: value || '', placeholder: placeholder || '' });
+    return modal({
+      title, message, body: input,
+      buttons: [{ label: '取消', value: null }, { label: okLabel || '好', primary: true, value: () => input.value.trim() }],
+      validate: v => v === '' ? '名称不能为空' : null,
+    });
+  }
+
+  function toast(msg, ms) {
+    const t = $('#toast');
+    t.textContent = msg; t.hidden = false;
+    t.classList.remove('show'); void t.offsetWidth; t.classList.add('show');
+    clearTimeout(t._tm);
+    t._tm = setTimeout(() => { t.classList.remove('show'); setTimeout(() => t.hidden = true, 200); }, ms || 1800);
+  }
+
+  // 悬停提示
+  document.addEventListener('mouseover', (e) => {
+    const el = e.target.closest && e.target.closest('[data-tip]');
+    const tip = $('#tooltip');
+    clearTimeout(tipTimer);
+    if (!el) { tip.hidden = true; return; }
+    tipTimer = setTimeout(() => {
+      if (!document.body.contains(el)) return;
+      tip.textContent = el.getAttribute('data-tip');
+      tip.hidden = false;
+      const r = el.getBoundingClientRect(), tr = tip.getBoundingClientRect();
+      let left = r.left + r.width / 2 - tr.width / 2;
+      left = Math.max(6, Math.min(left, window.innerWidth - tr.width - 6));
+      let top = r.bottom + 6;
+      if (top + tr.height > window.innerHeight - 4) top = r.top - tr.height - 6;
+      tip.style.left = left + 'px'; tip.style.top = top + 'px';
+    }, 550);
+  });
+  document.addEventListener('mousedown', () => { clearTimeout(tipTimer); $('#tooltip').hidden = true; }, true);
+
+  return { menu, menuFor, popover, closeMenus, isMenuOpen, modal, confirm, prompt, toast };
+})();

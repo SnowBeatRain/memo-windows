@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>备忘录</title>
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<div id="app" class="app">
+  <aside id="sidebar">
+    <div class="pane-toolbar sb-toolbar">
+      <button class="tb-btn" id="btn-sidebar" data-tip="隐藏/显示文件夹 (Ctrl+Alt+S)"></button>
+    </div>
+    <div id="folder-tree" class="sb-scroll"></div>
+    <div class="sb-bottom">
+      <button class="sb-newfolder" id="btn-new-folder"></button>
+      <button class="tb-btn" id="btn-settings" data-tip="设置"></button>
+    </div>
+  </aside>
+  <div class="resizer" id="rs-sidebar"></div>
+
+  <section id="listpane">
+    <div class="pane-toolbar list-toolbar">
+      <button class="tb-btn" id="btn-sidebar2" data-tip="显示文件夹 (Ctrl+Alt+S)"></button>
+      <div class="seg" id="view-seg">
+        <button data-view="list" data-tip="以列表显示 (Ctrl+1)"></button>
+        <button data-view="gallery" data-tip="以画廊显示 (Ctrl+2)"></button>
+      </div>
+      <div class="flex1"></div>
+      <button class="tb-btn" id="btn-delete" data-tip="删除 (Delete)"></button>
+    </div>
+    <div class="list-head">
+      <div class="lh-text">
+        <h1 id="list-title">备忘录</h1>
+        <div id="list-count" class="muted"></div>
+      </div>
+      <button class="tb-btn" id="btn-list-more" data-tip="显示选项"></button>
+    </div>
+    <div class="search-wrap">
+      <div class="search">
+        <span class="search-ic"></span>
+        <input id="search" type="text" placeholder="搜索" autocomplete="off" spellcheck="false">
+        <button id="search-clear" class="search-clear" hidden></button>
+      </div>
+    </div>
+    <div id="notelist" tabindex="0"></div>
+  </section>
+  <div class="resizer" id="rs-list"></div>
+
+  <main id="editorpane">
+    <div class="pane-toolbar editor-toolbar">
+      <button class="tb-btn" id="btn-back" data-tip="返回画廊" hidden></button>
+      <button class="tb-btn accent" id="btn-compose" data-tip="新建备忘录 (Ctrl+N)"></button>
+      <div class="tb-sep"></div>
+      <button class="tb-btn" id="btn-format" data-tip="格式"></button>
+      <button class="tb-btn" id="btn-checklist" data-tip="清单 (Ctrl+Shift+L)"></button>
+      <button class="tb-btn" id="btn-table" data-tip="表格 (Ctrl+Alt+T)"></button>
+      <button class="tb-btn" id="btn-image" data-tip="插入图片"></button>
+      <div class="flex1"></div>
+      <button class="tb-btn" id="btn-lock" data-tip="锁定"></button>
+      <button class="tb-btn" id="btn-share" data-tip="共享与导出"></button>
+      <button class="tb-btn" id="btn-more" data-tip="更多"></button>
+    </div>
+    <div id="findbar" class="findbar" hidden>
+      <div class="find-row">
+        <div class="search small"><span class="search-ic"></span><input id="find-input" placeholder="在备忘录中查找" spellcheck="false"></div>
+        <span id="find-count" class="muted find-count"></span>
+        <button class="tb-btn small" id="find-prev" data-tip="上一个 (Shift+Enter)"></button>
+        <button class="tb-btn small" id="find-next" data-tip="下一个 (Enter)"></button>
+        <button class="link-btn" id="find-toggle-replace">替换</button>
+        <button class="link-btn strong" id="find-done">完成</button>
+      </div>
+      <div class="find-row" id="replace-row" hidden>
+        <div class="search small"><input id="replace-input" placeholder="替换为" spellcheck="false"></div>
+        <button class="pill-btn" id="replace-one">替换</button>
+        <button class="pill-btn" id="replace-all">全部替换</button>
+      </div>
+    </div>
+    <div id="note-scroll" class="note-scroll">
+      <div class="note-inner">
+        <div id="note-date" class="note-date"></div>
+        <div id="trash-banner" class="banner" hidden>
+          <span>“最近删除”中的备忘录无法编辑。要编辑此备忘录，请先恢复它。</span>
+          <button class="pill-btn" id="btn-recover">恢复</button>
+        </div>
+        <div id="editor" class="editor" contenteditable="true" spellcheck="false"></div>
+        <div class="editor-tail" id="editor-tail"></div>
+      </div>
+    </div>
+    <div id="lockscreen" class="center-state" hidden>
+      <div class="lock-big"></div>
+      <div class="cs-title">此备忘录已锁定</div>
+      <div class="cs-sub muted" id="lock-note-title"></div>
+      <form id="lock-form" class="lock-form" autocomplete="off">
+        <input type="password" id="lock-pw" placeholder="输入备忘录密码">
+        <button type="submit" class="primary-btn">查看备忘录</button>
+      </form>
+      <div class="lock-msg" id="lock-msg"></div>
+      <button class="link-btn" id="lock-hint-btn">显示密码提示</button>
+    </div>
+    <div id="emptystate" class="center-state" hidden>
+      <div class="empty-ic"></div>
+      <div class="cs-title muted" id="empty-text">无备忘录</div>
+    </div>
+    <div id="multistate" class="center-state" hidden>
+      <div class="multi-stack"></div>
+      <div class="cs-title" id="multi-text"></div>
+      <div class="multi-actions">
+        <button class="pill-btn" id="multi-move">移到…</button>
+        <button class="pill-btn" id="multi-pin">置顶</button>
+        <button class="pill-btn danger" id="multi-delete">删除</button>
+      </div>
+    </div>
+    <div id="table-bar" class="table-bar" hidden></div>
+    <div id="math-ghost" class="math-ghost" hidden></div>
+  </main>
+</div>
+<div id="popover-layer"></div>
+<div id="modal-layer"></div>
+<div id="tooltip" class="tooltip" hidden></div>
+<div id="toast" class="toast" hidden></div>
+<script src="js/util.js"></script>
+<script src="js/store.js"></script>
+<script src="js/editor.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

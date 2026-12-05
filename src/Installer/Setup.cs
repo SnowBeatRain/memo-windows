@@ -1,0 +1,639 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.IO.Compression;
+using System.Net;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+[assembly: AssemblyTitle("备忘录 安装程序")]
+[assembly: AssemblyDescription("备忘录 v2.0 一键安装程序")]
+[assembly: AssemblyProduct("备忘录")]
+[assembly: AssemblyVersion("2.0.0.0")]
+[assembly: AssemblyFileVersion("2.0.0.0")]
+
+namespace MemoInstaller
+{
+    static class Program
+    {
+        public const string AppTitle = "备忘录";
+        public const string AppVersion = "2.0.0";
+        public const string RegAppKey = @"Software\KeleMemoApp";
+        public const string RegUninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\KeleMemoApp";
+
+        [DllImport("user32.dll")]
+        static extern bool SetProcessDPIAware();
+
+        [STAThread]
+        static int Main(string[] args)
+        {
+            try { SetProcessDPIAware(); } catch { }
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+
+            InstallOptions opts = ParseArgs(args);
+            if (opts.Silent)
+            {
+                try
+                {
+                    InstallEngine.RunInstall(opts, null);
+                    return 0;
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine(ex.Message);
+                    return 1;
+                }
+            }
+
+            Application.Run(new SetupForm(opts));
+            return 0;
+        }
+
+        public static InstallOptions ParseArgs(string[] args)
+        {
+            string defaultInstall = ReadReg("InstallDir");
+            if (string.IsNullOrWhiteSpace(defaultInstall))
+            {
+                defaultInstall = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", AppTitle);
+            }
+
+            string defaultData = ReadReg("DataDir");
+            if (string.IsNullOrWhiteSpace(defaultData))
+            {
+                defaultData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), AppTitle + "数据");
+            }
+
+            InstallOptions o = new InstallOptions
+            {
+                InstallDir = defaultInstall,
+                DataDir = defaultData,
+                DesktopShortcut = true,
+                StartMenuShortcut = true,
+                LaunchAfter = true,
+                Silent = false
+            };
+
+            if (args != null)
+            {
+                foreach (string a in args)
+                {
+                    if (string.Equals(a, "/S", StringComparison.OrdinalIgnoreCase)) o.Silent = true;
+                    else if (string.Equals(a, "/NOLAUNCH", StringComparison.OrdinalIgnoreCase)) o.LaunchAfter = false;
+                    else if (string.Equals(a, "/NODESKTOP", StringComparison.OrdinalIgnoreCase)) o.DesktopShortcut = false;
+                    else if (string.Equals(a, "/NOSTARTMENU", StringComparison.OrdinalIgnoreCase)) o.StartMenuShortcut = false;
+                    else if (a.StartsWith("/INSTALLDIR=", StringComparison.OrdinalIgnoreCase)) o.InstallDir = a.Substring(12).Trim('"');
+                    else if (a.StartsWith("/DATADIR=", StringComparison.OrdinalIgnoreCase)) o.DataDir = a.Substring(9).Trim('"');
+                }
+            }
+            return o;
+        }
+
+        static string ReadReg(string name)
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RegAppKey, false))
+                {
+                    if (k != null) return Convert.ToString(k.GetValue(name, ""));
+                }
+            }
+            catch { }
+            return "";
+        }
+    }
+
+    sealed class InstallOptions
+    {
+        public string InstallDir;
+        public string DataDir;
+        public bool DesktopShortcut;
+        public bool StartMenuShortcut;
+        public bool LaunchAfter;
+        public bool Silent;
+    }
+
+    static class InstallEngine
+    {
+        public static bool IsWebView2Installed()
+        {
+            string[] keys = new string[]
+            {
+                @"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+                @"SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+            };
+            foreach (string kp in keys)
+            {
+                try
+                {
+                    using (RegistryKey k = Registry.LocalMachine.OpenSubKey(kp, false))
+                    {
+                        if (k != null && !string.IsNullOrEmpty(Convert.ToString(k.GetValue("pv", "")))) return true;
+                    }
+                }
+                catch { }
+                try
+                {
+                    using (RegistryKey k = Registry.CurrentUser.OpenSubKey(kp, false))
+                    {
+                        if (k != null && !string.IsNullOrEmpty(Convert.ToString(k.GetValue("pv", "")))) return true;
+                    }
+                }
+                catch { }
+            }
+            return false;
+        }
+
+        public static void EnsureWebView2(Action<int, string> report)
+        {
+            if (IsWebView2Installed()) return;
+            if (report != null) report(10, "正在下载 Microsoft Edge WebView2 运行时组件…");
+            string tmpExe = Path.Combine(Path.GetTempPath(), "MicrosoftEdgeWebview2Setup.exe");
+            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+            using (WebClient wc = new WebClient())
+            {
+                wc.DownloadFile("https://go.microsoft.com/fwlink/p/?LinkId=2124703", tmpExe);
+            }
+            if (report != null) report(20, "正在安装 WebView2 运行时组件…");
+            Process p = Process.Start(new ProcessStartInfo(tmpExe, "/silent /install") { UseShellExecute = true });
+            if (p != null) p.WaitForExit();
+        }
+
+        public static string NormalizePath(string p)
+        {
+            return Path.GetFullPath(p.Trim()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        }
+
+        public static void RunInstall(InstallOptions opts, Action<int, string> report)
+        {
+            string installDir = NormalizePath(opts.InstallDir);
+            string dataDir = NormalizePath(opts.DataDir);
+            if (string.Equals(installDir, dataDir, StringComparison.OrdinalIgnoreCase))
+            {
+                dataDir = Path.Combine(dataDir, "data");
+            }
+
+            EnsureWebView2(report);
+
+            if (report != null) report(30, "正在准备安装目录…");
+            Directory.CreateDirectory(installDir);
+            Directory.CreateDirectory(dataDir);
+            Directory.CreateDirectory(Path.Combine(dataDir, "media"));
+
+            // 关闭旧进程以释放文件占用
+            string targetExe = Path.Combine(installDir, Program.AppTitle + ".exe");
+            foreach (Process proc in Process.GetProcesses())
+            {
+                try
+                {
+                    if (string.Equals(proc.MainModule.FileName, targetExe, StringComparison.OrdinalIgnoreCase))
+                    {
+                        proc.Kill();
+                        proc.WaitForExit(2000);
+                    }
+                }
+                catch { }
+            }
+
+            // 解压内嵌 payload.zip
+            if (report != null) report(55, "正在释放程序文件…");
+            using (Stream resStream = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"))
+            {
+                if (resStream == null) throw new Exception("安装包内部资源缺失 (payload.zip)");
+                using (ZipArchive zip = new ZipArchive(resStream, ZipArchiveMode.Read))
+                {
+                    int total = zip.Entries.Count;
+                    int idx = 0;
+                    foreach (ZipArchiveEntry entry in zip.Entries)
+                    {
+                        idx++;
+                        string fullDest = Path.GetFullPath(Path.Combine(installDir, entry.FullName));
+                        if (!fullDest.StartsWith(installDir, StringComparison.OrdinalIgnoreCase)) continue;
+
+                        if (string.IsNullOrEmpty(entry.Name))
+                        {
+                            Directory.CreateDirectory(fullDest);
+                            continue;
+                        }
+                        Directory.CreateDirectory(Path.GetDirectoryName(fullDest));
+                        entry.ExtractToFile(fullDest, true);
+                        if (report != null) report(55 + (idx * 25 / Math.Max(1, total)), "正在复制：" + entry.Name);
+                    }
+                }
+            }
+
+            // 写入数据存储配置文件 app\storage.json
+            if (report != null) report(84, "正在配置数据存储路径…");
+            string storageCfg = Path.Combine(installDir, "app", "storage.json");
+            Directory.CreateDirectory(Path.GetDirectoryName(storageCfg));
+            string escapedData = dataDir.Replace("\\", "\\\\").Replace("\"", "\\\"");
+            File.WriteAllText(storageCfg, "{\"dataDir\":\"" + escapedData + "\"}", new UTF8Encoding(false));
+
+            // 写入注册表与系统“已安装的应用”卸载信息
+            if (report != null) report(90, "正在注册系统应用信息…");
+            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(Program.RegAppKey))
+            {
+                if (k != null)
+                {
+                    k.SetValue("InstallDir", installDir, RegistryValueKind.String);
+                    k.SetValue("DataDir", dataDir, RegistryValueKind.String);
+                    k.SetValue("Version", Program.AppVersion, RegistryValueKind.String);
+                }
+            }
+
+            string uninstExe = Path.Combine(installDir, "Uninstall.exe");
+            using (RegistryKey uk = Registry.CurrentUser.CreateSubKey(Program.RegUninstallKey))
+            {
+                if (uk != null)
+                {
+                    uk.SetValue("DisplayName", Program.AppTitle, RegistryValueKind.String);
+                    uk.SetValue("DisplayVersion", Program.AppVersion, RegistryValueKind.String);
+                    uk.SetValue("Publisher", "Local Memo", RegistryValueKind.String);
+                    uk.SetValue("DisplayIcon", targetExe + ",0", RegistryValueKind.String);
+                    uk.SetValue("InstallLocation", installDir, RegistryValueKind.String);
+                    uk.SetValue("UninstallString", "\"" + uninstExe + "\"", RegistryValueKind.String);
+                    uk.SetValue("QuietUninstallString", "\"" + uninstExe + "\" /S", RegistryValueKind.String);
+                    uk.SetValue("EstimatedSize", 1520, RegistryValueKind.DWord);
+                    uk.SetValue("NoModify", 1, RegistryValueKind.DWord);
+                    uk.SetValue("NoRepair", 1, RegistryValueKind.DWord);
+                }
+            }
+
+            // 创建快捷方式
+            if (report != null) report(95, "正在创建快捷方式…");
+            if (opts.DesktopShortcut)
+            {
+                string deskLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), Program.AppTitle + ".lnk");
+                CreateShortcut(deskLnk, targetExe, installDir, "打开备忘录");
+            }
+            if (opts.StartMenuShortcut)
+            {
+                string startLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), Program.AppTitle + ".lnk");
+                CreateShortcut(startLnk, targetExe, installDir, "打开备忘录");
+            }
+
+            if (report != null) report(100, "安装完成！");
+
+            if (opts.LaunchAfter && File.Exists(targetExe))
+            {
+                Process.Start(new ProcessStartInfo(targetExe) { WorkingDirectory = installDir, UseShellExecute = true });
+            }
+        }
+
+        static void CreateShortcut(string lnkPath, string targetExe, string workDir, string desc)
+        {
+            Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+            object shell = Activator.CreateInstance(shellType);
+            object sc = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { lnkPath });
+            Type scType = sc.GetType();
+            scType.InvokeMember("TargetPath", BindingFlags.SetProperty, null, sc, new object[] { targetExe });
+            scType.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, sc, new object[] { workDir });
+            scType.InvokeMember("IconLocation", BindingFlags.SetProperty, null, sc, new object[] { targetExe + ",0" });
+            scType.InvokeMember("Description", BindingFlags.SetProperty, null, sc, new object[] { desc });
+            scType.InvokeMember("Save", BindingFlags.InvokeMethod, null, sc, null);
+        }
+    }
+
+    sealed class SetupForm : Form
+    {
+        readonly TextBox txtInstall;
+        readonly TextBox txtData;
+        readonly CheckBox chkDesktop;
+        readonly CheckBox chkStartMenu;
+        readonly CheckBox chkLaunch;
+        readonly ProgressBar progressBar;
+        readonly Label lblStatus;
+        readonly Button btnInstall;
+        readonly Button btnCancel;
+        readonly Button btnBrowseInstall;
+        readonly Button btnBrowseData;
+        float s = 1f;
+        bool installing = false;
+
+        int S(int v) { return (int)Math.Round(v * s); }
+
+        public SetupForm(InstallOptions defaults)
+        {
+            using (Graphics g = CreateGraphics()) s = g.DpiX / 96f;
+
+            Text = "安装 备忘录 v2.0";
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            ClientSize = new Size(S(540), S(452));
+            BackColor = Color.FromArgb(245, 245, 247);
+            Font = new Font("Microsoft YaHei UI", 9.5f);
+
+            Icon appIcon = null;
+            try { appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); Icon = appIcon; } catch { }
+
+            // ---------- 顶部白色品牌栏 ----------
+            Panel header = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = S(82),
+                BackColor = Color.White
+            };
+            if (appIcon != null)
+            {
+                PictureBox pic = new PictureBox
+                {
+                    Location = new Point(S(24), S(17)),
+                    Size = new Size(S(48), S(48)),
+                    SizeMode = PictureBoxSizeMode.Zoom,
+                    Image = appIcon.ToBitmap()
+                };
+                header.Controls.Add(pic);
+            }
+            Label lblTitle = new Label
+            {
+                Text = "安装 备忘录",
+                Font = new Font("Microsoft YaHei UI", 15f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(29, 29, 31),
+                Location = new Point(S(84), S(16)),
+                AutoSize = true
+            };
+            Label lblSub = new Label
+            {
+                Text = "v2.0 · 纯本地离线备忘录（富文本 / 清单 / 智能文件夹 / AES-256 锁定）",
+                ForeColor = Color.FromArgb(110, 110, 115),
+                Location = new Point(S(86), S(47)),
+                AutoSize = true
+            };
+            Panel hdrLine = new Panel { Dock = DockStyle.Bottom, Height = 1, BackColor = Color.FromArgb(224, 224, 229) };
+            header.Controls.AddRange(new Control[] { lblTitle, lblSub, hdrLine });
+
+            // ---------- 1. 程序安装目录 ----------
+            Label lblInst = new Label
+            {
+                Text = "程序安装目录",
+                Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(29, 29, 31),
+                Location = new Point(S(26), S(100)),
+                AutoSize = true
+            };
+            txtInstall = new TextBox
+            {
+                Text = defaults.InstallDir,
+                Location = new Point(S(26), S(125)),
+                Size = new Size(S(400), S(28)),
+                Font = new Font("Microsoft YaHei UI", 9.5f)
+            };
+            btnBrowseInstall = MakeSecondaryBtn("浏览…", S(434), S(123), S(80), S(30));
+            btnBrowseInstall.Click += delegate { BrowseFolder(txtInstall, Program.AppTitle, "选择程序安装目录"); };
+
+            // ---------- 2. 数据存储路径 ----------
+            Label lblData = new Label
+            {
+                Text = "数据存储路径（笔记正文与图片独立保存，重装或升级不会丢失）",
+                Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(29, 29, 31),
+                Location = new Point(S(26), S(172)),
+                AutoSize = true
+            };
+            txtData = new TextBox
+            {
+                Text = defaults.DataDir,
+                Location = new Point(S(26), S(197)),
+                Size = new Size(S(400), S(28)),
+                Font = new Font("Microsoft YaHei UI", 9.5f)
+            };
+            btnBrowseData = MakeSecondaryBtn("浏览…", S(434), S(195), S(80), S(30));
+            btnBrowseData.Click += delegate { BrowseFolder(txtData, Program.AppTitle + "数据", "选择个人备忘录数据存储目录"); };
+
+            // ---------- 3. 选项复选框 ----------
+            chkDesktop = new CheckBox
+            {
+                Text = "创建桌面快捷方式",
+                Checked = defaults.DesktopShortcut,
+                Location = new Point(S(28), S(246)),
+                AutoSize = true
+            };
+            chkStartMenu = new CheckBox
+            {
+                Text = "创建开始菜单快捷方式",
+                Checked = defaults.StartMenuShortcut,
+                Location = new Point(S(210), S(246)),
+                AutoSize = true
+            };
+            chkLaunch = new CheckBox
+            {
+                Text = "安装完成后立即打开备忘录",
+                Checked = defaults.LaunchAfter,
+                Location = new Point(S(28), S(278)),
+                AutoSize = true
+            };
+
+            // ---------- 进度条 ----------
+            lblStatus = new Label
+            {
+                Text = "准备就绪 · 所需磁盘空间约 1.5 MB",
+                ForeColor = Color.FromArgb(110, 110, 115),
+                Location = new Point(S(26), S(320)),
+                Size = new Size(S(488), S(22))
+            };
+            progressBar = new ProgressBar
+            {
+                Location = new Point(S(26), S(345)),
+                Size = new Size(S(488), S(16)),
+                Minimum = 0,
+                Maximum = 100,
+                Value = 0
+            };
+
+            // ---------- 底部按钮栏 ----------
+            Panel footerLine = new Panel
+            {
+                Location = new Point(0, S(382)),
+                Size = new Size(S(540), 1),
+                BackColor = Color.FromArgb(224, 224, 229)
+            };
+
+            btnCancel = MakeSecondaryBtn("取消", S(306), S(398), S(88), S(36));
+            btnCancel.Click += delegate { if (!installing) Close(); };
+
+            btnInstall = new Button
+            {
+                Text = "一键安装",
+                Location = new Point(S(404), S(398)),
+                Size = new Size(S(110), S(36)),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(245, 184, 0),
+                ForeColor = Color.FromArgb(29, 29, 31),
+                Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            btnInstall.FlatAppearance.BorderSize = 0;
+            btnInstall.Click += OnInstallClick;
+
+            AcceptButton = btnInstall;
+            CancelButton = btnCancel;
+
+            Controls.AddRange(new Control[]
+            {
+                header, lblInst, txtInstall, btnBrowseInstall,
+                lblData, txtData, btnBrowseData,
+                chkDesktop, chkStartMenu, chkLaunch,
+                lblStatus, progressBar, footerLine, btnCancel, btnInstall
+            });
+        }
+
+        static Button MakeSecondaryBtn(string text, int x, int y, int w, int h)
+        {
+            Button b = new Button
+            {
+                Text = text,
+                Location = new Point(x, y),
+                Size = new Size(w, h),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.White,
+                ForeColor = Color.FromArgb(29, 29, 31),
+                Cursor = Cursors.Hand
+            };
+            b.FlatAppearance.BorderColor = Color.FromArgb(205, 205, 210);
+            b.FlatAppearance.BorderSize = 1;
+            return b;
+        }
+
+        void BrowseFolder(TextBox targetBox, string autoSubName, string description)
+        {
+            using (FolderBrowserDialog dlg = new FolderBrowserDialog())
+            {
+                dlg.Description = description;
+                dlg.ShowNewFolderButton = true;
+                if (Directory.Exists(targetBox.Text)) dlg.SelectedPath = targetBox.Text;
+                if (dlg.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.SelectedPath))
+                {
+                    string picked = dlg.SelectedPath.TrimEnd('\\');
+                    bool endsWithSub = picked.EndsWith("\\" + autoSubName, StringComparison.OrdinalIgnoreCase) ||
+                                       picked.EndsWith("\\" + Program.AppTitle, StringComparison.OrdinalIgnoreCase);
+                    // 如果选中的是盘符根目录或非空已有目录，自动追加专属子文件夹名（仍可手动修改）
+                    bool nonEmpty = Directory.Exists(picked) && Directory.GetFileSystemEntries(picked).Length > 0;
+                    if (!endsWithSub && (picked.Length <= 3 || nonEmpty))
+                    {
+                        picked = Path.Combine(picked, autoSubName);
+                    }
+                    targetBox.Text = picked;
+                }
+            }
+        }
+
+        async void OnInstallClick(object sender, EventArgs e)
+        {
+            if (installing) return;
+            string inst = txtInstall.Text.Trim();
+            string data = txtData.Text.Trim();
+            if (string.IsNullOrEmpty(inst) || string.IsNullOrEmpty(data))
+            {
+                MessageBox.Show("请填写完整的安装目录与数据存储路径。", Program.AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            try
+            {
+                Path.GetFullPath(inst);
+                Path.GetFullPath(data);
+            }
+            catch
+            {
+                MessageBox.Show("所填路径格式不合法，请检查后重试。", Program.AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            SetUiBusy(true);
+            InstallOptions opts = new InstallOptions
+            {
+                InstallDir = inst,
+                DataDir = data,
+                DesktopShortcut = chkDesktop.Checked,
+                StartMenuShortcut = chkStartMenu.Checked,
+                LaunchAfter = chkLaunch.Checked,
+                Silent = false
+            };
+
+            try
+            {
+                await Task.Run(delegate
+                {
+                    InstallEngine.RunInstall(opts, ReportProgress);
+                });
+                if (!opts.LaunchAfter)
+                {
+                    MessageBox.Show("「备忘录」已成功安装！\r\n\r\n安装位置：" + opts.InstallDir + "\r\n数据位置：" + opts.DataDir,
+                        "安装完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+                Close();
+            }
+            catch (UnauthorizedAccessException)
+            {
+                DialogResult r = MessageBox.Show("所选目录需要管理员权限才能写入，是否以管理员身份继续安装？",
+                    Program.AppTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                if (r == DialogResult.Yes && TryElevate(opts))
+                {
+                    Close();
+                    return;
+                }
+                SetUiBusy(false);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("安装失败：\r\n" + ex.Message, Program.AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                SetUiBusy(false);
+            }
+        }
+
+        static bool TryElevate(InstallOptions o)
+        {
+            try
+            {
+                StringBuilder sb = new StringBuilder("/S");
+                sb.Append(" \"/INSTALLDIR=").Append(o.InstallDir).Append("\"");
+                sb.Append(" \"/DATADIR=").Append(o.DataDir).Append("\"");
+                if (!o.DesktopShortcut) sb.Append(" /NODESKTOP");
+                if (!o.StartMenuShortcut) sb.Append(" /NOSTARTMENU");
+                if (!o.LaunchAfter) sb.Append(" /NOLAUNCH");
+
+                ProcessStartInfo psi = new ProcessStartInfo(Application.ExecutablePath, sb.ToString())
+                {
+                    UseShellExecute = true,
+                    Verb = "runas"
+                };
+                Process.Start(psi);
+                return true;
+            }
+            catch { return false; }
+        }
+
+        void ReportProgress(int pct, string msg)
+        {
+            if (IsDisposed) return;
+            if (InvokeRequired)
+            {
+                BeginInvoke(new Action<int, string>(ReportProgress), pct, msg);
+                return;
+            }
+            progressBar.Value = Math.Max(0, Math.Min(100, pct));
+            lblStatus.Text = msg;
+        }
+
+        void SetUiBusy(bool busy)
+        {
+            installing = busy;
+            txtInstall.Enabled = !busy;
+            txtData.Enabled = !busy;
+            btnBrowseInstall.Enabled = !busy;
+            btnBrowseData.Enabled = !busy;
+            chkDesktop.Enabled = !busy;
+            chkStartMenu.Enabled = !busy;
+            chkLaunch.Enabled = !busy;
+            btnInstall.Enabled = !busy;
+            btnCancel.Enabled = !busy;
+            ControlBox = !busy;
+        }
+    }
+}

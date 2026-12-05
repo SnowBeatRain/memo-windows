@@ -1,0 +1,25 @@
+# Build & Release outputs
+/dist/
+/vendor/
+*.exe
+*.dll
+*.pdb
+*.zip
+*.nupkg
+*.tmp
+
+# Local user / runtime data
+/data/
+wv2_profile/
+ebwebview/
+store.json
+store.backup.json
+window.json
+storage.json
+
+# IDE & OS files
+.vs/
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini

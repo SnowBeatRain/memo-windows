@@ -1,0 +1,243 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+[assembly: AssemblyTitle("卸载 备忘录")]
+[assembly: AssemblyProduct("备忘录")]
+[assembly: AssemblyVersion("2.0.0.0")]
+
+namespace MemoUninstaller
+{
+    static class Program
+    {
+        public const string AppTitle = "备忘录";
+        public const string RegAppKey = @"Software\KeleMemoApp";
+        public const string RegUninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\KeleMemoApp";
+
+        [DllImport("user32.dll")]
+        static extern bool SetProcessDPIAware();
+
+        [STAThread]
+        static int Main(string[] args)
+        {
+            try { SetProcessDPIAware(); } catch { }
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+
+            bool silent = false;
+            bool deleteData = false;
+            if (args != null)
+            {
+                foreach (string a in args)
+                {
+                    if (string.Equals(a, "/S", StringComparison.OrdinalIgnoreCase) || string.Equals(a, "--silent", StringComparison.OrdinalIgnoreCase))
+                        silent = true;
+                    if (string.Equals(a, "/DELETEDATA", StringComparison.OrdinalIgnoreCase))
+                        deleteData = true;
+                }
+            }
+
+            string installDir = Path.GetFullPath(AppDomain.CurrentDomain.BaseDirectory).TrimEnd('\\');
+            string dataDir = ReadRegValue("DataDir");
+
+            if (!silent)
+            {
+                using (UninstallForm form = new UninstallForm(installDir, dataDir))
+                {
+                    if (form.ShowDialog() != DialogResult.OK) return 0;
+                    deleteData = form.DeleteUserData;
+                }
+            }
+
+            PerformUninstall(installDir, dataDir, deleteData, silent);
+            return 0;
+        }
+
+        static string ReadRegValue(string name)
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RegAppKey, false))
+                {
+                    if (k != null) return Convert.ToString(k.GetValue(name, ""));
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        static void PerformUninstall(string installDir, string dataDir, bool deleteData, bool silent)
+        {
+            // 1. 关闭正在运行的备忘录主程序
+            string mainExe = Path.Combine(installDir, AppTitle + ".exe");
+            foreach (Process p in Process.GetProcesses())
+            {
+                try
+                {
+                    if (string.Equals(p.MainModule.FileName, mainExe, StringComparison.OrdinalIgnoreCase))
+                    {
+                        p.Kill();
+                        p.WaitForExit(2000);
+                    }
+                }
+                catch { }
+            }
+
+            // 2. 删除桌面和开始菜单快捷方式
+            TryDeleteFile(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), AppTitle + ".lnk"));
+            TryDeleteFile(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), AppTitle + ".lnk"));
+
+            // 3. 清理 WebView2 缓存目录
+            string cacheDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KeleMemoApp");
+            TryDeleteDir(cacheDir);
+
+            // 4. 若用户明确勾选删除个人数据，且目录安全，则删除数据文件夹
+            if (deleteData && !string.IsNullOrWhiteSpace(dataDir) && IsSafeDirToDelete(dataDir))
+            {
+                TryDeleteDir(dataDir);
+            }
+
+            // 5. 清理注册表项
+            try { Registry.CurrentUser.DeleteSubKeyTree(RegUninstallKey, false); } catch { }
+            try { Registry.CurrentUser.DeleteSubKeyTree(RegAppKey, false); } catch { }
+
+            // 6. 删除 app 子目录并异步清理自身与安装目录
+            TryDeleteDir(Path.Combine(installDir, "app"));
+            TryDeleteFile(mainExe);
+
+            if (!silent)
+            {
+                MessageBox.Show("「备忘录」已成功从您的电脑卸载。", "卸载完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+
+            if (IsSafeDirToDelete(installDir))
+            {
+                try
+                {
+                    ProcessStartInfo psi = new ProcessStartInfo("cmd.exe", "/c ping 127.0.0.1 -n 2 > nul & del /f /q \"" + Application.ExecutablePath + "\" > nul 2>&1 & rmdir /s /q \"" + installDir + "\" > nul 2>&1");
+                    psi.CreateNoWindow = true;
+                    psi.UseShellExecute = false;
+                    psi.WindowStyle = ProcessWindowStyle.Hidden;
+                    Process.Start(psi);
+                }
+                catch { }
+            }
+        }
+
+        static bool IsSafeDirToDelete(string dir)
+        {
+            try
+            {
+                string full = Path.GetFullPath(dir).TrimEnd('\\');
+                if (full.Length <= 4) return false; // 绝不删除盘符根目录
+                string[] protectedDirs = new string[]
+                {
+                    Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+                    Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+                    Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                    Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
+                };
+                foreach (string pd in protectedDirs)
+                {
+                    if (!string.IsNullOrEmpty(pd) && string.Equals(full, pd.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+                        return false;
+                }
+                return true;
+            }
+            catch { return false; }
+        }
+
+        static void TryDeleteFile(string p) { try { if (File.Exists(p)) File.Delete(p); } catch { } }
+        static void TryDeleteDir(string d) { try { if (Directory.Exists(d)) Directory.Delete(d, true); } catch { } }
+    }
+
+    sealed class UninstallForm : Form
+    {
+        public bool DeleteUserData { get; private set; }
+        readonly CheckBox chkData;
+        float s = 1f;
+
+        int S(int v) { return (int)Math.Round(v * s); }
+
+        public UninstallForm(string installDir, string dataDir)
+        {
+            using (Graphics g = CreateGraphics()) s = g.DpiX / 96f;
+
+            Text = "卸载 备忘录";
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            ClientSize = new Size(S(440), S(215));
+            BackColor = Color.White;
+            Font = new Font("Microsoft YaHei UI", 9.5f);
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+
+            Label title = new Label
+            {
+                Text = "确定要卸载「备忘录」吗？",
+                Font = new Font("Microsoft YaHei UI", 12f, FontStyle.Bold),
+                Location = new Point(S(24), S(22)),
+                AutoSize = true
+            };
+
+            Label sub = new Label
+            {
+                Text = "卸载将移除桌面与开始菜单快捷方式及程序文件。\r\n默认情况下，您记录的所有备忘录和图片都会安全保留。",
+                ForeColor = Color.FromArgb(99, 99, 102),
+                Location = new Point(S(24), S(56)),
+                Size = new Size(S(392), S(44))
+            };
+
+            chkData = new CheckBox
+            {
+                Text = string.IsNullOrEmpty(dataDir) ? "同时删除个人备忘录数据" : ("同时删除个人备忘录数据 (" + dataDir + ")"),
+                ForeColor = Color.FromArgb(215, 0, 21),
+                Location = new Point(S(26), S(112)),
+                Size = new Size(S(390), S(36)),
+                Checked = false,
+                Visible = !string.IsNullOrEmpty(dataDir) && Directory.Exists(dataDir)
+            };
+
+            Button btnCancel = new Button
+            {
+                Text = "取消",
+                Location = new Point(S(236), S(162)),
+                Size = new Size(S(84), S(34)),
+                FlatStyle = FlatStyle.System,
+                DialogResult = DialogResult.Cancel
+            };
+
+            Button btnOk = new Button
+            {
+                Text = "立即卸载",
+                Location = new Point(S(330), S(162)),
+                Size = new Size(S(88), S(34)),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(215, 0, 21),
+                ForeColor = Color.White,
+                Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold)
+            };
+            btnOk.FlatAppearance.BorderSize = 0;
+            btnOk.Click += delegate
+            {
+                if (chkData.Checked)
+                {
+                    DialogResult r = MessageBox.Show("您勾选了删除个人备忘录数据，删除后无法恢复！\r\n确定要连同笔记数据一起彻底删除吗？", "确认删除数据", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+                    if (r != DialogResult.Yes) return;
+                }
+                DeleteUserData = chkData.Checked;
+                DialogResult = DialogResult.OK;
+            };
+
+            CancelButton = btnCancel;
+            Controls.AddRange(new Control[] { title, sub, chkData, btnCancel, btnOk });
+        }
+    }
+}
