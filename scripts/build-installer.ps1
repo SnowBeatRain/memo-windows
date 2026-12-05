@@ -67,17 +67,17 @@ $uninstArgs = @(
 & $csc @uninstArgs
 if ($LASTEXITCODE -ne 0) { throw "Uninstall.exe compile failed with exit code $LASTEXITCODE" }
 
-# 4. Create Portable ZIP & embedded payload.zip
-Get-ChildItem $distDir -Filter '*_Setup*.exe' -ErrorAction SilentlyContinue | Remove-Item -Force
-Get-ChildItem $distDir -Filter '*_Portable*.zip' -ErrorAction SilentlyContinue | Remove-Item -Force
-$portableZip = Join-Path $distDir ("{0}_Portable_v{1}.zip" -f $appName, $semVer)
+# 4. Create Portable ZIP & embedded payload.zip (ASCII-safe release filenames for GitHub Releases)
+Get-ChildItem $distDir -Filter '*Setup*.exe' -ErrorAction SilentlyContinue | Remove-Item -Force
+Get-ChildItem $distDir -Filter '*Portable*.zip' -ErrorAction SilentlyContinue | Remove-Item -Force
+$portableZip = Join-Path $distDir ("Memo-Windows-Portable-v{0}.zip" -f $semVer)
 $payloadZip  = Join-Path $distDir '_payload.zip'
 Remove-Item $payloadZip -Force -ErrorAction SilentlyContinue
 [System.IO.Compression.ZipFile]::CreateFromDirectory($stageDir, $payloadZip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
 Copy-Item $payloadZip -Destination $portableZip -Force
 
 # 5. Compile single-file Setup.exe installer
-$setupExe = Join-Path $distDir ("{0}_Setup_v{1}.exe" -f $appName, $semVer)
+$setupExe = Join-Path $distDir ("Memo-Windows-Setup-v{0}.exe" -f $semVer)
 $setupArgs = @(
     '/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/codepage:65001',
     "/win32icon:$icoPath",

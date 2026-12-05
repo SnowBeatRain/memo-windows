@@ -8,12 +8,12 @@
 
 ## 获取 Windows 版
 
-支持 **Windows 10 / 11，x64**。登录 GitHub，打开最近一次成功的主分支构建，在页面底部的 **Artifacts** 中下载 `memo-windows-release`，解压后按使用方式选择。[打开 Windows 构建](https://github.com/SnowBeatRain/memo-windows/actions/workflows/build.yml?query=branch%3Amain)
+支持 **Windows 10 / 11，x64**。前往 [GitHub Releases](https://github.com/SnowBeatRain/memo-windows/releases/latest) 直接下载最新安装版或便携版（也可在 [Actions 构建页](https://github.com/SnowBeatRain/memo-windows/actions/workflows/build.yml?query=branch%3Amain) 下载主分支开发构建）。
 
 | 使用方式 | 如何启动 |
 | --- | --- |
-| 安装版 | 运行 `备忘录_Setup_v*.exe`。安装时可分别选择程序目录和笔记目录。 |
-| 便携版 | 完整解压 `备忘录_Portable_v*.zip` 到可写目录，双击其中的 `备忘录.exe`。 |
+| 安装版 | 运行 `Memo-Windows-Setup-v*.exe`。安装时可分别选择程序目录和笔记目录。 |
+| 便携版 | 完整解压 `Memo-Windows-Portable-v*.zip` 到可写目录，双击其中的 `备忘录.exe`。 |
 
 应用使用 Microsoft Edge WebView2 显示界面。若电脑缺少该运行时，安装版会联网下载。安装完成后，日常记录和整理都可以离线进行。
 
@@ -64,7 +64,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-installer.ps1
 静默安装时可以分别指定程序和数据目录。以下示例适用于 v0.0.3。
 
 ```powershell
-.\dist\备忘录_Setup_v0.0.3.exe /S "/INSTALLDIR=D:\Apps\备忘录" "/DATADIR=D:\MemoData" /NOLAUNCH
+.\dist\Memo-Windows-Setup-v0.0.3.exe /S "/INSTALLDIR=D:\Apps\备忘录" "/DATADIR=D:\MemoData" /NOLAUNCH
 ```
 
 </details>
