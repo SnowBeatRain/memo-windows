@@ -51,6 +51,8 @@ $cscArgs = @(
     '/r:System.IO.Compression.FileSystem.dll',
     '/r:System.Web.Extensions.dll',
     (Join-Path $repoRoot 'vendor\AppVersion.g.cs'),
+    (Join-Path $repoRoot 'src\App\ReleaseUpdate.cs'),
+    (Join-Path $repoRoot 'src\App\FolderMediaFiles.cs'),
     (Join-Path $repoRoot 'src\App\Program.cs')
 )
 & $csc @cscArgs

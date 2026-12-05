@@ -96,7 +96,9 @@ namespace MemoV2
         public static string NormalizeDir(string p)
         {
             if (string.IsNullOrEmpty(p)) return "";
-            return Path.GetFullPath(p).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string full = Path.GetFullPath(p);
+            string root = Path.GetPathRoot(full);
+            return full.Length == root.Length ? root : full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         }
 
         static Assembly OnAssemblyResolve(object sender, ResolveEventArgs args)
@@ -151,6 +153,7 @@ namespace MemoV2
 
         string dataDir;
         string mediaDir;
+        readonly FolderMediaFiles folderMedia = new FolderMediaFiles();
         string storePath;
         string backupPath;
         string winStatePath;
@@ -159,6 +162,15 @@ namespace MemoV2
         readonly JavaScriptSerializer json;
         readonly NotifyIcon trayIcon;
         QuickNoteForm quickForm;
+        bool uiReady;
+        bool quickNoteRequested;
+        int quickNoteSequence;
+        bool updateBusy;
+        bool updateStarted;
+        bool awaitingCloseSave;
+        bool closeSaveComplete;
+        ReleaseUpdate pendingUpdate;
+        string updateInstaller;
 
         float dpiScale = 1.0f;
         bool closeToTray = true;
@@ -177,7 +189,14 @@ namespace MemoV2
             this.json = new JavaScriptSerializer();
             this.json.MaxJsonLength = int.MaxValue;
 
-            SetActiveDataDir(ResolveConfiguredDataDir());
+            string initialDir = ResolveConfiguredDataDir();
+            try { Directory.CreateDirectory(initialDir); }
+            catch
+            {
+                initialDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "备忘录数据");
+            }
+            Directory.CreateDirectory(Path.Combine(initialDir, "media"));
+            SetActiveDataDir(initialDir);
 
             using (Graphics g = CreateGraphics())
             {
@@ -252,8 +271,6 @@ namespace MemoV2
         void ExitApplication()
         {
             this.allowRealExit = true;
-            if (this.quickForm != null && !this.quickForm.IsDisposed) this.quickForm.Close();
-            this.trayIcon.Visible = false;
             this.Close();
         }
 
@@ -284,6 +301,12 @@ namespace MemoV2
 
         void ShowQuickNotePopup()
         {
+            if (awaitingCloseSave) return;
+            if (!uiReady)
+            {
+                quickNoteRequested = true;
+                return;
+            }
             if (this.quickForm == null || this.quickForm.IsDisposed)
             {
                 this.quickForm = new QuickNoteForm(this.dpiScale, this.Icon, delegate(string text, bool openInMain)
@@ -291,7 +314,8 @@ namespace MemoV2
                     SendHostEvent("quickNote", new Dictionary<string, object>
                     {
                         { "content", text },
-                        { "openInMain", openInMain }
+                        { "openInMain", openInMain },
+                        { "sequence", ++quickNoteSequence }
                     });
                     if (openInMain) RestoreMainWindow();
                 });
@@ -346,48 +370,39 @@ namespace MemoV2
 
         void SetActiveDataDir(string dir)
         {
-            try
-            {
-                Directory.CreateDirectory(dir);
-            }
-            catch
-            {
-                dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "备忘录数据");
-                Directory.CreateDirectory(dir);
-            }
             this.dataDir = dir;
             this.mediaDir = Path.Combine(this.dataDir, "media");
             this.storePath = Path.Combine(this.dataDir, "store.json");
             this.backupPath = Path.Combine(this.dataDir, "store.backup.json");
             this.winStatePath = Path.Combine(this.dataDir, "window.json");
-            Directory.CreateDirectory(this.mediaDir);
         }
 
         void SaveConfiguredDataDir(string newDir)
         {
-            try
+            bool registered = false;
+            using (RegistryKey k = Registry.CurrentUser.OpenSubKey(Program.RegKeyPath))
+            {
+                registered = k != null && string.Equals(Program.NormalizeDir(Convert.ToString(k.GetValue("InstallDir", ""))),
+                    this.baseDir, StringComparison.OrdinalIgnoreCase);
+            }
+            if (registered)
             {
                 using (RegistryKey k = Registry.CurrentUser.OpenSubKey(Program.RegKeyPath, true))
-                {
-                    if (k != null)
-                    {
-                        string inst = Program.NormalizeDir(Convert.ToString(k.GetValue("InstallDir", "")));
-                        if (string.Equals(inst, this.baseDir, StringComparison.OrdinalIgnoreCase))
-                        {
-                            k.SetValue("DataDir", newDir, RegistryValueKind.String);
-                        }
-                    }
-                }
+                    k.SetValue("DataDir", newDir, RegistryValueKind.String);
             }
-            catch { }
 
+            string temp = this.storageCfgPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
                 Dictionary<string, object> cfg = new Dictionary<string, object>();
                 cfg["dataDir"] = newDir;
-                File.WriteAllText(this.storageCfgPath, this.json.Serialize(cfg), new UTF8Encoding(false));
+                File.WriteAllText(temp, this.json.Serialize(cfg), new UTF8Encoding(false));
+                if (File.Exists(this.storageCfgPath)) File.Replace(temp, this.storageCfgPath, null);
+                else File.Move(temp, this.storageCfgPath);
             }
-            catch { }
+            catch (IOException) { if (!registered) throw; }
+            catch (UnauthorizedAccessException) { if (!registered) throw; }
+            finally { try { File.Delete(temp); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
         }
 
         int Scale(int px)
@@ -418,7 +433,8 @@ namespace MemoV2
                 }
 
                 core.SetVirtualHostNameToFolderMapping("app.memo", this.uiDir, CoreWebView2HostResourceAccessKind.Allow);
-                core.SetVirtualHostNameToFolderMapping("media.memo", this.mediaDir, CoreWebView2HostResourceAccessKind.Allow);
+                core.AddWebResourceRequestedFilter("https://media.memo/*", CoreWebView2WebResourceContext.All);
+                core.WebResourceRequested += OnMediaRequested;
 
                 core.NewWindowRequested += delegate(object s2, CoreWebView2NewWindowRequestedEventArgs ev)
                 {
@@ -440,11 +456,14 @@ namespace MemoV2
             }
         }
 
-        void OnWebMessageReceived(object sender, CoreWebView2WebMessageReceivedEventArgs e)
+        async void OnWebMessageReceived(object sender, CoreWebView2WebMessageReceivedEventArgs e)
         {
             int reqId = 0;
             try
             {
+                Uri source;
+                if (!Uri.TryCreate(e.Source, UriKind.Absolute, out source) ||
+                    source.GetLeftPart(UriPartial.Path) != "https://app.memo/index.html") return;
                 string raw = e.TryGetWebMessageAsString();
                 Dictionary<string, object> msg = this.json.Deserialize<Dictionary<string, object>>(raw);
                 if (msg == null) return;
@@ -463,6 +482,31 @@ namespace MemoV2
                     return;
                 }
 
+                if (cmd == "checkUpdate" || cmd == "downloadUpdate" || cmd == "installUpdate")
+                {
+                    if (updateBusy) throw new InvalidOperationException("正在处理更新，请稍候。");
+                    updateBusy = true;
+                    try
+                    {
+                        object reply = await HandleUpdate(cmd, payload);
+                        SendReply(reqId, true, reply, null);
+                    }
+                    finally
+                    {
+                        updateBusy = false;
+                        if (updateStarted) ExitApplication();
+                    }
+                    return;
+                }
+                if (cmd == "prepareFolderMedia" && payload.ContainsKey("names"))
+                {
+                    foreach (string name in (IEnumerable)payload["names"])
+                    {
+                        if (!File.Exists(FolderMediaFiles.PlainPath(mediaDir, name))) continue;
+                        await webView.CoreWebView2.Profile.ClearBrowsingDataAsync(CoreWebView2BrowsingDataKinds.DiskCache);
+                        break;
+                    }
+                }
                 object result = HandleCommand(cmd, payload);
                 SendReply(reqId, true, result, null);
             }
@@ -470,6 +514,74 @@ namespace MemoV2
             {
                 if (reqId != 0) SendReply(reqId, false, null, ex.Message);
             }
+        }
+
+        async Task<object> HandleUpdate(string cmd, Dictionary<string, object> payload)
+        {
+            if (cmd == "checkUpdate")
+            {
+                DiscardUpdateInstaller();
+                pendingUpdate = null;
+                pendingUpdate = await Task.Run(() => ReleaseUpdate.Check(BuildVersion.Current));
+                return new { available = pendingUpdate != null, version = pendingUpdate == null ? null : pendingUpdate.Version };
+            }
+            if (pendingUpdate == null) throw new InvalidOperationException("请先检查更新。");
+            if (cmd == "downloadUpdate")
+            {
+                DiscardUpdateInstaller();
+                updateInstaller = await Task.Run(() => pendingUpdate.Download());
+                FileVersionInfo info = FileVersionInfo.GetVersionInfo(updateInstaller);
+                if (info.ProductVersion != pendingUpdate.Version ||
+                    (info.Comments ?? "").IndexOf("MemoUpdate/1", StringComparison.Ordinal) < 0)
+                {
+                    DiscardUpdateInstaller();
+                    throw new InvalidDataException("这个版本的安装包不支持应用内更新，请通过 GitHub Releases 手动升级。");
+                }
+                return new { version = pendingUpdate.Version };
+            }
+            if (updateInstaller == null) return new { downloadRequired = true };
+            if (quickForm != null && !quickForm.IsDisposed && quickForm.HasDraft)
+            {
+                quickForm.PopupAtCorner();
+                throw new InvalidOperationException("速记窗口还有草稿，请先保存或清空草稿，再重试更新。");
+            }
+            if (!payload.ContainsKey("quickNoteSequence") || Convert.ToInt32(payload["quickNoteSequence"]) != quickNoteSequence)
+                throw new InvalidOperationException("刚收到一条快速备忘录，请再次点击保存并更新。");
+
+            FileStream verified;
+            try { verified = pendingUpdate.OpenVerified(updateInstaller); }
+            catch (FileNotFoundException) { return new { downloadRequired = true }; }
+            catch (DirectoryNotFoundException) { return new { downloadRequired = true }; }
+            catch (InvalidDataException) { DiscardUpdateInstaller(); return new { downloadRequired = true }; }
+            using (verified)
+            using (Process current = Process.GetCurrentProcess())
+            {
+                ProcessStartInfo start = new ProcessStartInfo(updateInstaller);
+                start.Arguments = "/UPDATE /WAITPID=" + current.Id + " \"/INSTALLDIR=" + Path.Combine(baseDir, ".") + "\"";
+                start.WorkingDirectory = Path.GetDirectoryName(updateInstaller);
+                start.UseShellExecute = false;
+                using (Process installer = Process.Start(start))
+                {
+                    if (installer == null) throw new IOException("无法启动更新程序，请重试。");
+                }
+            }
+            // The installer is running from this file and waiting for the host to exit.
+            updateStarted = true;
+            updateInstaller = null;
+            return new { started = true };
+        }
+
+        void DiscardUpdateInstaller()
+        {
+            if (updateInstaller == null) return;
+            try
+            {
+                File.Delete(updateInstaller);
+                Directory.Delete(Path.GetDirectoryName(updateInstaller));
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            updateInstaller = null;
         }
 
         void SendReply(int reqId, bool ok, object data, string error)
@@ -493,15 +605,25 @@ namespace MemoV2
             switch (cmd)
             {
                 case "loadStore":
-                    return CmdLoadStore();
+                    return CmdLoadStore(p.ContainsKey("backup") && Convert.ToBoolean(p["backup"]));
                 case "saveStore":
                     return CmdSaveStore(p);
                 case "saveMedia":
                     return CmdSaveMedia(p);
+                case "folderMediaSession":
+                    folderMedia.SetKey(p.ContainsKey("key") ? Convert.ToString(p["key"]) : null);
+                    return null;
+                case "prepareFolderMedia":
+                    foreach (string name in (IEnumerable)p["names"]) folderMedia.Prepare(mediaDir, name);
+                    return null;
+                case "finishFolderMedia":
+                    foreach (string name in (IEnumerable)p["publicNames"]) folderMedia.FinishPublic(mediaDir, name);
+                    foreach (string name in (IEnumerable)p["names"]) folderMedia.FinishPrivate(mediaDir, name);
+                    return null;
                 case "pickImages":
-                    return CmdPickImages();
+                    return CmdPickImages(IsPrivateMedia(p));
                 case "pickFiles":
-                    return CmdPickFiles();
+                    return CmdPickFiles(IsPrivateMedia(p));
                 case "saveFile":
                     return CmdSaveFile(p);
                 case "openMediaFile":
@@ -509,10 +631,10 @@ namespace MemoV2
                 case "revealMediaFile":
                     return CmdOpenMediaFile(p, true);
                 case "importMarkdown":
-                    return CmdImportAppleNotes("files");
+                    return CmdImportAppleNotes("files", IsPrivateMedia(p));
                 case "importAppleNotes":
                     string mode = p.ContainsKey("mode") ? Convert.ToString(p["mode"]) : "files";
-                    return CmdImportAppleNotes(mode);
+                    return CmdImportAppleNotes(mode, IsPrivateMedia(p));
                 case "exportFile":
                     return CmdExportFile(p);
                 case "openDataFolder":
@@ -534,11 +656,36 @@ namespace MemoV2
                     ApplyWindowTheme(dark);
                     return new Dictionary<string, object>();
                 case "setTrayConfig":
+                    // The renderer sends its tray settings after the note store has loaded.
+                    uiReady = true;
+                    if (quickNoteRequested)
+                    {
+                        quickNoteRequested = false;
+                        ShowQuickNotePopup();
+                    }
                     if (p.ContainsKey("closeToTray")) this.closeToTray = Convert.ToBoolean(p["closeToTray"]);
                     if (p.ContainsKey("hotkey")) ApplyQuickNoteHotkey(Convert.ToString(p["hotkey"]));
                     Dictionary<string, object> tr = new Dictionary<string, object>();
                     tr["hotkeyActive"] = this.hotkeyRegistered;
                     return tr;
+                case "finishCloseSave":
+                    if (awaitingCloseSave)
+                    {
+                        awaitingCloseSave = false;
+                        closeSaveComplete = p.ContainsKey("ok") && Convert.ToBoolean(p["ok"]) &&
+                            p.ContainsKey("sequence") && Convert.ToInt32(p["sequence"]) == quickNoteSequence;
+                        if (closeSaveComplete) BeginInvoke(new Action(ExitApplication));
+                        else { allowRealExit = false; RestoreMainWindow(); }
+                    }
+                    return null;
+                case "showMainWindow":
+                    RestoreMainWindow();
+                    return null;
+                case "finishQuickNote":
+                    if (quickForm != null && !quickForm.IsDisposed && p.ContainsKey("sequence") &&
+                        Convert.ToInt32(p["sequence"]) == quickNoteSequence)
+                        quickForm.FinishSave(p.ContainsKey("saved") && Convert.ToBoolean(p["saved"]));
+                    return null;
                 case "openQuickNote":
                     ShowQuickNotePopup();
                     return new Dictionary<string, object>();
@@ -613,6 +760,50 @@ namespace MemoV2
         }
 
         /* ---------------- PDF 与通用文件附件 ---------------- */
+        static bool IsPrivateMedia(Dictionary<string, object> p)
+        {
+            return p.ContainsKey("privateMedia") && Convert.ToBoolean(p["privateMedia"]);
+        }
+
+        void OnMediaRequested(object sender, CoreWebView2WebResourceRequestedEventArgs e)
+        {
+            const string policy = "Cache-Control: no-store\r\nAccess-Control-Allow-Origin: https://app.memo\r\nX-Content-Type-Options: nosniff";
+            Stream content = null;
+            try
+            {
+                string name = Uri.UnescapeDataString(new Uri(e.Request.Uri).AbsolutePath.Substring(1));
+                content = folderMedia.Read(mediaDir, name);
+                if (!content.CanSeek)
+                {
+                    using (Stream cipher = content)
+                    {
+                        content = new MemoryStream();
+                        cipher.CopyTo(content);
+                        content.Position = 0;
+                    }
+                }
+                string mime = "application/octet-stream";
+                switch (Path.GetExtension(name).ToLowerInvariant())
+                {
+                    case ".png": mime = "image/png"; break;
+                    case ".jpg": case ".jpeg": mime = "image/jpeg"; break;
+                    case ".webp": mime = "image/webp"; break;
+                    case ".gif": mime = "image/gif"; break;
+                    case ".bmp": mime = "image/bmp"; break;
+                    case ".pdf": mime = "application/pdf"; break;
+                    case ".mp3": mime = "audio/mpeg"; break;
+                    case ".mp4": mime = "video/mp4"; break;
+                }
+                string headers = policy + "\r\nContent-Type: " + mime + "\r\nContent-Length: " + content.Length;
+                e.Response = webView.CoreWebView2.Environment.CreateWebResourceResponse(content, 200, "OK", headers);
+            }
+            catch (Exception)
+            {
+                if (content != null) content.Dispose();
+                e.Response = webView.CoreWebView2.Environment.CreateWebResourceResponse(null, 404, "Not Found", policy);
+            }
+        }
+
         static string SafeExt(string fileNameOrExt)
         {
             string ext = fileNameOrExt.StartsWith(".") ? fileNameOrExt : Path.GetExtension(fileNameOrExt);
@@ -621,14 +812,17 @@ namespace MemoV2
             return string.IsNullOrEmpty(ext) || ext == "." ? ".bin" : ext;
         }
 
-        Dictionary<string, object> CopyLocalFileToMedia(string srcPath)
+        Dictionary<string, object> CopyLocalFileToMedia(string srcPath, bool privateMedia)
         {
             string origName = Path.GetFileName(srcPath);
             string ext = SafeExt(origName);
             string fileName = DateTime.Now.ToString("yyyyMMdd_HHmmss_") + Guid.NewGuid().ToString("N").Substring(0, 8) + ext;
-            string dest = Path.Combine(this.mediaDir, fileName);
-            File.Copy(srcPath, dest, true);
-            long size = new FileInfo(dest).Length;
+            long size;
+            using (Stream src = File.OpenRead(srcPath))
+            {
+                size = src.Length;
+                folderMedia.Write(mediaDir, fileName, src, privateMedia);
+            }
 
             Dictionary<string, object> item = new Dictionary<string, object>();
             item["fileName"] = fileName;
@@ -639,7 +833,7 @@ namespace MemoV2
             return item;
         }
 
-        object CmdPickFiles()
+        object CmdPickFiles(bool privateMedia)
         {
             List<Dictionary<string, object>> list = new List<Dictionary<string, object>>();
             using (OpenFileDialog dlg = new OpenFileDialog())
@@ -651,7 +845,7 @@ namespace MemoV2
                 {
                     foreach (string src in dlg.FileNames)
                     {
-                        try { list.Add(CopyLocalFileToMedia(src)); } catch { }
+                        try { list.Add(CopyLocalFileToMedia(src, privateMedia)); } catch { }
                     }
                 }
             }
@@ -665,8 +859,7 @@ namespace MemoV2
             string b64 = p.ContainsKey("base64") ? Convert.ToString(p["base64"]) : "";
             byte[] bytes = Convert.FromBase64String(b64);
             string fileName = DateTime.Now.ToString("yyyyMMdd_HHmmss_") + Guid.NewGuid().ToString("N").Substring(0, 8) + ext;
-            string dest = Path.Combine(this.mediaDir, fileName);
-            File.WriteAllBytes(dest, bytes);
+            using (Stream src = new MemoryStream(bytes)) folderMedia.Write(mediaDir, fileName, src, IsPrivateMedia(p));
 
             Dictionary<string, object> item = new Dictionary<string, object>();
             item["fileName"] = fileName;
@@ -682,7 +875,21 @@ namespace MemoV2
             string fn = p.ContainsKey("fileName") ? Path.GetFileName(Convert.ToString(p["fileName"])) : "";
             if (!string.IsNullOrEmpty(fn))
             {
-                string full = Path.Combine(this.mediaDir, fn);
+                string full = FolderMediaFiles.PlainPath(mediaDir, fn);
+                if (!File.Exists(full) && File.Exists(FolderMediaFiles.SealedPath(mediaDir, fn)))
+                {
+                    using (SaveFileDialog dlg = new SaveFileDialog())
+                    {
+                        dlg.Title = "选择解密副本的保存位置";
+                        dlg.FileName = p.ContainsKey("name") ? Path.GetFileName(Convert.ToString(p["name"])) : fn;
+                        if (dlg.ShowDialog(this) != DialogResult.OK) return null;
+                        full = Path.GetFullPath(dlg.FileName);
+                        if (full.StartsWith(Program.NormalizeDir(this.dataDir) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidOperationException("请将解密副本导出到笔记数据目录之外。");
+                        using (Stream clear = folderMedia.Read(mediaDir, fn))
+                        using (Stream output = File.Create(full)) clear.CopyTo(output);
+                    }
+                }
                 if (File.Exists(full))
                 {
                     try
@@ -697,7 +904,7 @@ namespace MemoV2
         }
 
         /* ---------------- Apple 备忘录多格式导入引擎 (.zip / 文件夹 / .html / .md / .rtfd / .rtf) ---------------- */
-        object CmdImportAppleNotes(string mode)
+        object CmdImportAppleNotes(string mode, bool privateMedia)
         {
             List<Dictionary<string, object>> notesOut = new List<Dictionary<string, object>>();
 
@@ -709,7 +916,7 @@ namespace MemoV2
                     dlg.Filter = "ZIP 压缩包 (*.zip)|*.zip|所有文件 (*.*)|*.*";
                     if (dlg.ShowDialog(this) == DialogResult.OK)
                     {
-                        ImportFromZipArchive(dlg.FileName, notesOut);
+                        ImportFromZipArchive(dlg.FileName, notesOut, privateMedia);
                     }
                 }
             }
@@ -720,7 +927,7 @@ namespace MemoV2
                     dlg.Description = "选择导出的 Apple 备忘录文件夹或 .rtfd 包目录";
                     if (dlg.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.SelectedPath))
                     {
-                        ImportDirectoryTree(dlg.SelectedPath, dlg.SelectedPath, notesOut);
+                        ImportDirectoryTree(dlg.SelectedPath, dlg.SelectedPath, notesOut, privateMedia);
                     }
                 }
             }
@@ -739,11 +946,11 @@ namespace MemoV2
                             {
                                 if (src.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
                                 {
-                                    ImportFromZipArchive(src, notesOut);
+                                    ImportFromZipArchive(src, notesOut, privateMedia);
                                 }
                                 else
                                 {
-                                    Dictionary<string, object> n = ParseSingleNoteFile(src, new string[0], null);
+                                    Dictionary<string, object> n = ParseSingleNoteFile(src, new string[0], null, privateMedia);
                                     if (n != null) notesOut.Add(n);
                                 }
                             }
@@ -756,14 +963,14 @@ namespace MemoV2
             return notesOut;
         }
 
-        void ImportFromZipArchive(string zipPath, List<Dictionary<string, object>> notesOut)
+        void ImportFromZipArchive(string zipPath, List<Dictionary<string, object>> notesOut, bool privateMedia)
         {
             string tempDir = Path.Combine(Path.GetTempPath(), "memo_import_" + Guid.NewGuid().ToString("N").Substring(0, 8));
             try
             {
                 Directory.CreateDirectory(tempDir);
                 ZipFile.ExtractToDirectory(zipPath, tempDir);
-                ImportDirectoryTree(tempDir, tempDir, notesOut);
+                ImportDirectoryTree(tempDir, tempDir, notesOut, privateMedia);
             }
             finally
             {
@@ -771,7 +978,7 @@ namespace MemoV2
             }
         }
 
-        void ImportDirectoryTree(string rootDir, string currentDir, List<Dictionary<string, object>> notesOut)
+        void ImportDirectoryTree(string rootDir, string currentDir, List<Dictionary<string, object>> notesOut, bool privateMedia)
         {
             string dirName = Path.GetFileName(currentDir);
             if (dirName.StartsWith(".") || string.Equals(dirName, "__MACOSX", StringComparison.OrdinalIgnoreCase)) return;
@@ -790,11 +997,11 @@ namespace MemoV2
                     string[] folderChain = GetRelativeFolderChain(rootDir, Path.GetDirectoryName(currentDir));
                     HashSet<string> usedAssets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                     usedAssets.Add(rtfMain);
-                    Dictionary<string, object> note = ParseSingleNoteFile(rtfMain, folderChain, usedAssets);
+                    Dictionary<string, object> note = ParseSingleNoteFile(rtfMain, folderChain, usedAssets, privateMedia);
                     if (note != null)
                     {
                         note["name"] = Path.GetFileNameWithoutExtension(currentDir);
-                        AttachRemainingSiblingMedia(currentDir, usedAssets, note);
+                        AttachRemainingSiblingMedia(currentDir, usedAssets, note, privateMedia);
                         notesOut.Add(note);
                     }
                 }
@@ -836,12 +1043,12 @@ namespace MemoV2
                 }
 
                 string[] folderChain = GetRelativeFolderChain(rootDir, folderRefDir);
-                Dictionary<string, object> item = ParseSingleNoteFile(nf, folderChain, referencedFiles);
+                Dictionary<string, object> item = ParseSingleNoteFile(nf, folderChain, referencedFiles, privateMedia);
                 if (item != null)
                 {
                     if (singleNoteBundle)
                     {
-                        AttachRemainingSiblingMedia(currentDir, referencedFiles, item);
+                        AttachRemainingSiblingMedia(currentDir, referencedFiles, item, privateMedia);
                         foreach (string sd in subDirs)
                         {
                             string sdn = Path.GetFileName(sd);
@@ -849,7 +1056,7 @@ namespace MemoV2
                                 string.Equals(sdn, "media", StringComparison.OrdinalIgnoreCase) ||
                                 string.Equals(sdn, "images", StringComparison.OrdinalIgnoreCase))
                             {
-                                AttachRemainingSiblingMedia(sd, referencedFiles, item);
+                                AttachRemainingSiblingMedia(sd, referencedFiles, item, privateMedia);
                             }
                         }
                     }
@@ -868,7 +1075,7 @@ namespace MemoV2
                 {
                     continue;
                 }
-                ImportDirectoryTree(rootDir, sd, notesOut);
+                ImportDirectoryTree(rootDir, sd, notesOut, privateMedia);
             }
         }
 
@@ -894,7 +1101,7 @@ namespace MemoV2
             return filtered.ToArray();
         }
 
-        Dictionary<string, object> ParseSingleNoteFile(string filePath, string[] folderChain, HashSet<string> usedAssets)
+        Dictionary<string, object> ParseSingleNoteFile(string filePath, string[] folderChain, HashSet<string> usedAssets, bool privateMedia)
         {
             string ext = Path.GetExtension(filePath).ToLowerInvariant();
             string baseDirOfFile = Path.GetDirectoryName(filePath);
@@ -913,7 +1120,7 @@ namespace MemoV2
             if (ext == ".html" || ext == ".htm")
             {
                 string rawHtml = File.ReadAllText(filePath, Encoding.UTF8);
-                rawHtml = RewriteHtmlLocalImages(rawHtml, baseDirOfFile, usedAssets);
+                rawHtml = RewriteHtmlLocalImages(rawHtml, baseDirOfFile, usedAssets, privateMedia);
                 item["format"] = "html";
                 item["content"] = rawHtml;
                 return item;
@@ -921,7 +1128,7 @@ namespace MemoV2
             if (ext == ".md" || ext == ".markdown")
             {
                 string rawMd = File.ReadAllText(filePath, Encoding.UTF8);
-                rawMd = RewriteMarkdownLocalImages(rawMd, baseDirOfFile, usedAssets);
+                rawMd = RewriteMarkdownLocalImages(rawMd, baseDirOfFile, usedAssets, privateMedia);
                 item["format"] = "md";
                 item["content"] = rawMd;
                 return item;
@@ -945,7 +1152,7 @@ namespace MemoV2
             return null;
         }
 
-        string RewriteHtmlLocalImages(string html, string baseFolder, HashSet<string> usedAssets)
+        string RewriteHtmlLocalImages(string html, string baseFolder, HashSet<string> usedAssets, bool privateMedia)
         {
             return Regex.Replace(html, @"(<img\b[^>]*?\bsrc\s*=\s*[""'])([^""']+)([""'])", delegate(Match m)
             {
@@ -964,7 +1171,7 @@ namespace MemoV2
                         string ext = dm.Groups[1].Value.ToLowerInvariant().Replace("jpeg", "jpg");
                         byte[] bytes = Convert.FromBase64String(dm.Groups[2].Value);
                         string fn = DateTime.Now.ToString("yyyyMMdd_HHmmss_") + Guid.NewGuid().ToString("N").Substring(0, 8) + "." + ext;
-                        File.WriteAllBytes(Path.Combine(this.mediaDir, fn), bytes);
+                        using (Stream data = new MemoryStream(bytes)) folderMedia.Write(mediaDir, fn, data, privateMedia);
                         return m.Groups[1].Value + "https://media.memo/" + fn + "\" data-file=\"" + fn + m.Groups[3].Value;
                     }
                     catch { return m.Value; }
@@ -978,7 +1185,7 @@ namespace MemoV2
                     if (File.Exists(candidate))
                     {
                         if (usedAssets != null) usedAssets.Add(candidate);
-                        Dictionary<string, object> saved = CopyLocalFileToMedia(candidate);
+                        Dictionary<string, object> saved = CopyLocalFileToMedia(candidate, privateMedia);
                         return m.Groups[1].Value + Convert.ToString(saved["url"]) + "\" data-file=\"" + Convert.ToString(saved["fileName"]) + m.Groups[3].Value;
                     }
                 }
@@ -987,7 +1194,7 @@ namespace MemoV2
             }, RegexOptions.IgnoreCase);
         }
 
-        string RewriteMarkdownLocalImages(string md, string baseFolder, HashSet<string> usedAssets)
+        string RewriteMarkdownLocalImages(string md, string baseFolder, HashSet<string> usedAssets, bool privateMedia)
         {
             return Regex.Replace(md, @"!\[([^\]]*)\]\(([^)]+)\)", delegate(Match m)
             {
@@ -1004,7 +1211,7 @@ namespace MemoV2
                     if (File.Exists(candidate))
                     {
                         if (usedAssets != null) usedAssets.Add(candidate);
-                        Dictionary<string, object> saved = CopyLocalFileToMedia(candidate);
+                        Dictionary<string, object> saved = CopyLocalFileToMedia(candidate, privateMedia);
                         return "![" + m.Groups[1].Value + "](" + Convert.ToString(saved["url"]) + ")";
                     }
                 }
@@ -1013,7 +1220,7 @@ namespace MemoV2
             });
         }
 
-        void AttachRemainingSiblingMedia(string folder, HashSet<string> usedAssets, Dictionary<string, object> noteItem)
+        void AttachRemainingSiblingMedia(string folder, HashSet<string> usedAssets, Dictionary<string, object> noteItem, bool privateMedia)
         {
             if (!Directory.Exists(folder)) return;
             List<Dictionary<string, object>> extra = noteItem["extraAttachments"] as List<Dictionary<string, object>>;
@@ -1029,7 +1236,7 @@ namespace MemoV2
                     continue;
                 try
                 {
-                    extra.Add(CopyLocalFileToMedia(f));
+                    extra.Add(CopyLocalFileToMedia(f, privateMedia));
                     if (usedAssets != null) usedAssets.Add(f);
                 }
                 catch { }
@@ -1058,60 +1265,64 @@ namespace MemoV2
                     return res;
                 }
 
-                string oldStore = this.storePath;
-                string oldBackup = this.backupPath;
-                string oldMedia = this.mediaDir;
-
-                Directory.CreateDirectory(newDir);
-                string newMedia = Path.Combine(newDir, "media");
-                Directory.CreateDirectory(newMedia);
-
-                string targetStore = Path.Combine(newDir, "store.json");
-                if (File.Exists(oldStore) && !File.Exists(targetStore))
-                {
-                    File.Copy(oldStore, targetStore, false);
-                }
-                if (File.Exists(oldBackup) && !File.Exists(Path.Combine(newDir, "store.backup.json")))
-                {
-                    File.Copy(oldBackup, Path.Combine(newDir, "store.backup.json"), false);
-                }
-                if (Directory.Exists(oldMedia))
-                {
-                    foreach (string mf in Directory.GetFiles(oldMedia))
-                    {
-                        string destMf = Path.Combine(newMedia, Path.GetFileName(mf));
-                        if (!File.Exists(destMf)) File.Copy(mf, destMf, false);
-                    }
-                }
-
-                SetActiveDataDir(newDir);
-                SaveConfiguredDataDir(newDir);
-
-                if (this.webView.CoreWebView2 != null)
-                {
-                    this.webView.CoreWebView2.SetVirtualHostNameToFolderMapping("media.memo", this.mediaDir, CoreWebView2HostResourceAccessKind.Allow);
-                }
-
+                MigrateDataDir(newDir);
                 res["changed"] = true;
                 res["dataPath"] = this.dataDir;
                 return res;
             }
         }
 
-        object CmdLoadStore()
+        void MigrateDataDir(string newDir)
+        {
+            string newMedia = Path.Combine(newDir, "media");
+            string targetStore = Path.Combine(newDir, "store.json");
+            string targetBackup = Path.Combine(newDir, "store.backup.json");
+            if (newDir.Equals(this.mediaDir, StringComparison.OrdinalIgnoreCase) ||
+                newDir.StartsWith(this.mediaDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                throw new IOException("请选择当前附件目录以外的位置。");
+            if (File.Exists(targetStore) || File.Exists(targetBackup) ||
+                (Directory.Exists(newMedia) && Directory.GetFileSystemEntries(newMedia).Length != 0))
+                throw new IOException("目标目录已有笔记库或附件。请选择空文件夹，以保留两处的数据。");
+
+            Directory.CreateDirectory(newMedia);
+            List<string> copied = new List<string>();
+            string temp = Path.Combine(newDir, ".memo-migration-" + Guid.NewGuid().ToString("N") + ".tmp");
+            try
+            {
+                List<string> sources = new List<string>(Directory.GetFiles(this.mediaDir));
+                if (File.Exists(this.backupPath)) sources.Add(this.backupPath);
+                sources.Add(this.storePath);
+                foreach (string source in sources)
+                {
+                    string parent = string.Equals(Path.GetDirectoryName(source), this.mediaDir, StringComparison.OrdinalIgnoreCase)
+                        ? newMedia : newDir;
+                    string destination = Path.Combine(parent, Path.GetFileName(source));
+                    using (Stream input = File.OpenRead(source))
+                    using (Stream output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        input.CopyTo(output);
+                    File.Move(temp, destination);
+                    copied.Add(destination);
+                }
+                SaveConfiguredDataDir(newDir);
+            }
+            catch
+            {
+                foreach (string path in copied) File.Delete(path);
+                throw;
+            }
+            finally { if (File.Exists(temp)) File.Delete(temp); }
+            SetActiveDataDir(newDir);
+        }
+
+        object CmdLoadStore(bool backup)
         {
             string storeJson = null;
-            if (File.Exists(this.storePath))
-            {
-                try { storeJson = File.ReadAllText(this.storePath, Encoding.UTF8); } catch { }
-            }
-            if (string.IsNullOrEmpty(storeJson) && File.Exists(this.backupPath))
-            {
-                try { storeJson = File.ReadAllText(this.backupPath, Encoding.UTF8); } catch { }
-            }
+            // Only a missing file means a new library. Read errors must reach the caller.
+            try { storeJson = File.ReadAllText(backup ? this.backupPath : this.storePath, new UTF8Encoding(false, true)); }
+            catch (FileNotFoundException) { }
 
             List<Dictionary<string, object>> migrated = new List<Dictionary<string, object>>();
-            if (string.IsNullOrEmpty(storeJson))
+            if (backup && storeJson == null)
             {
                 string oldNotesDir = Path.Combine(this.baseDir, "notes");
                 if (Directory.Exists(oldNotesDir))
@@ -1159,14 +1370,27 @@ namespace MemoV2
             if (string.IsNullOrEmpty(content)) return new Dictionary<string, object>();
 
             string tmp = this.storePath + ".tmp";
-            File.WriteAllText(tmp, content, new UTF8Encoding(false));
-            if (File.Exists(this.storePath))
+            string backupTmp = this.backupPath + ".tmp";
+            bool secureBackup = p.ContainsKey("secureBackup") && Convert.ToBoolean(p["secureBackup"]);
+            bool preserveBackup = p.ContainsKey("preserveBackup") && Convert.ToBoolean(p["preserveBackup"]);
+            try
             {
-                File.Replace(tmp, this.storePath, this.backupPath, true);
+                File.WriteAllText(tmp, content, new UTF8Encoding(false));
+                if (secureBackup)
+                {
+                    // Do not rotate the old plaintext store into the recovery copy.
+                    // Until the final replace succeeds the original store remains usable.
+                    File.Copy(tmp, backupTmp, true);
+                    if (File.Exists(this.backupPath)) File.Replace(backupTmp, this.backupPath, null, true);
+                    else File.Move(backupTmp, this.backupPath);
+                }
+                if (File.Exists(this.storePath)) File.Replace(tmp, this.storePath, secureBackup || preserveBackup ? null : this.backupPath, true);
+                else File.Move(tmp, this.storePath);
             }
-            else
+            finally
             {
-                File.Move(tmp, this.storePath);
+                if (File.Exists(tmp)) File.Delete(tmp);
+                if (File.Exists(backupTmp)) File.Delete(backupTmp);
             }
             Dictionary<string, object> res = new Dictionary<string, object>();
             res["ok"] = true;
@@ -1185,8 +1409,7 @@ namespace MemoV2
             string b64 = p.ContainsKey("base64") ? Convert.ToString(p["base64"]) : "";
             byte[] bytes = Convert.FromBase64String(b64);
             string fileName = prefix + DateTime.Now.ToString("yyyyMMdd_HHmmss_") + Guid.NewGuid().ToString("N").Substring(0, 8) + "." + ext;
-            string fullPath = Path.Combine(this.mediaDir, fileName);
-            File.WriteAllBytes(fullPath, bytes);
+            using (Stream src = new MemoryStream(bytes)) folderMedia.Write(mediaDir, fileName, src, IsPrivateMedia(p));
 
             Dictionary<string, object> res = new Dictionary<string, object>();
             res["fileName"] = fileName;
@@ -1194,7 +1417,7 @@ namespace MemoV2
             return res;
         }
 
-        object CmdPickImages()
+        object CmdPickImages(bool privateMedia)
         {
             List<Dictionary<string, object>> list = new List<Dictionary<string, object>>();
             using (OpenFileDialog dlg = new OpenFileDialog())
@@ -1206,7 +1429,7 @@ namespace MemoV2
                 {
                     foreach (string src in dlg.FileNames)
                     {
-                        try { list.Add(CopyLocalFileToMedia(src)); } catch { }
+                        try { list.Add(CopyLocalFileToMedia(src, privateMedia)); } catch { }
                     }
                 }
             }
@@ -1321,11 +1544,22 @@ namespace MemoV2
                 this.Hide();
                 return;
             }
+            if (uiReady && e.CloseReason == CloseReason.UserClosing && !updateStarted && !closeSaveComplete)
+            {
+                e.Cancel = true;
+                if (!awaitingCloseSave)
+                {
+                    awaitingCloseSave = true;
+                    SendHostEvent("beforeClose", null);
+                }
+                return;
+            }
             if (this.hotkeyRegistered)
             {
                 try { UnregisterHotKey(this.Handle, HOTKEY_ID); } catch { }
                 this.hotkeyRegistered = false;
             }
+            DiscardUpdateInstaller();
             this.trayIcon.Visible = false;
             this.trayIcon.Dispose();
         }
@@ -1335,6 +1569,7 @@ namespace MemoV2
     sealed class QuickNoteForm : Form
     {
         readonly TextBox txtBox;
+        public bool HasDraft { get { return !string.IsNullOrWhiteSpace(txtBox.Text); } }
         readonly Action<string, bool> onSave;
         readonly float s;
 
@@ -1476,6 +1711,7 @@ namespace MemoV2
 
         void CommitNote(bool openInMain)
         {
+            if (txtBox.ReadOnly) return;
             string content = this.txtBox.Text.Trim();
             if (string.IsNullOrEmpty(content))
             {
@@ -1483,9 +1719,17 @@ namespace MemoV2
                 if (openInMain && this.onSave != null) this.onSave("", true);
                 return;
             }
-            this.txtBox.Clear();
+            this.txtBox.ReadOnly = true;
             this.Hide();
             if (this.onSave != null) this.onSave(content, openInMain);
+        }
+
+        public void FinishSave(bool saved)
+        {
+            if (!txtBox.ReadOnly) return;
+            txtBox.ReadOnly = false;
+            if (saved) txtBox.Clear();
+            else PopupAtCorner();
         }
     }
 }

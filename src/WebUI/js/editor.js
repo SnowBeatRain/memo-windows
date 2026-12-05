@@ -13,6 +13,12 @@ const Editor = (function () {
   let linkTriggerInfo = null;
   let findHits = [];
   let findIdx = -1;
+  const pendingTransfers = new Set();
+  // Editor undo is session-local. Each entry contains serialized note content, never live DOM.
+  const histories = new Map();
+  let history = null;
+  let inputGroup = null;
+  let lastInput = null;
 
   const HL_COLORS = [
     { id: 'purple', name: '紫色' },
@@ -30,13 +36,21 @@ const Editor = (function () {
 
     document.execCommand('defaultParagraphSeparator', false, 'div');
 
+    el.addEventListener('beforeinput', onBeforeInput);
+    el.addEventListener('compositionstart', () => { lastInput = null; });
+    el.addEventListener('compositionend', () => { lastInput = null; });
     el.addEventListener('input', onInput);
     el.addEventListener('keydown', onKeyDown);
     el.addEventListener('mousedown', onMouseDown);
     el.addEventListener('click', onClick);
-    el.addEventListener('paste', onPaste);
-    el.addEventListener('dragover', e => { if (!readOnly && e.dataTransfer && e.dataTransfer.types.includes('Files')) e.preventDefault(); });
-    el.addEventListener('drop', onDrop);
+    el.addEventListener('paste', trackTransfer);
+    document.addEventListener('dragenter', handleFileDrag);
+    document.addEventListener('dragover', handleFileDrag);
+    document.addEventListener('drop', handleFileDrag);
+    document.addEventListener('dragleave', e => {
+      if (!scrollEl.contains(e.relatedTarget)) scrollEl.classList.remove('file-drop-target');
+    });
+    document.addEventListener('dragend', () => scrollEl.classList.remove('file-drop-target'));
     el.addEventListener('contextmenu', onContextMenu);
 
     document.addEventListener('selectionchange', onSelectionChange);
@@ -73,6 +87,19 @@ const Editor = (function () {
     scrollEl.scrollTop = 0;
     activeTableCell = null;
     tableBar.hidden = true;
+    lastInput = inputGroup = null;
+    history = null;
+    if (note && !readOnly) {
+      const initialHtml = getCleanHtml();
+      history = histories.get(note);
+      if (!history || history.entries[history.index].html !== initialHtml) {
+        history = { entries: [{ html: initialHtml, selection: null }], index: 0 };
+      }
+      histories.delete(note);
+      histories.set(note, history);
+      if (histories.size > 12) histories.delete(histories.keys().next().value);
+    }
+    notifyHistory();
   }
 
   function updatePaper(paper) {
@@ -95,9 +122,124 @@ const Editor = (function () {
     return clone.innerHTML;
   }
 
-  function emitChange() {
+  function notifyHistory() {
+    el.dispatchEvent(new Event('memo-history-change'));
+  }
+
+  function clearHistory() {
+    histories.clear();
+    history = lastInput = inputGroup = null;
+    notifyHistory();
+  }
+
+  function canUndo(noteId) {
+    return !!history && (noteId == null || currentNote.id === noteId) && history.index > 0;
+  }
+
+  function canRedo(noteId) {
+    return !!history && (noteId == null || currentNote.id === noteId) && history.index < history.entries.length - 1;
+  }
+
+  // A DOM range expires when a snapshot is restored. Store endpoints relative to the editor.
+  function selectionPoint(node, offset) {
+    const path = [];
+    while (node !== el) {
+      path.unshift(Array.prototype.indexOf.call(node.parentNode.childNodes, node));
+      node = node.parentNode;
+    }
+    return { path, offset };
+  }
+
+  function currentSelection() {
+    const sel = window.getSelection();
+    if (!sel.rangeCount || !el.contains(sel.anchorNode) || !el.contains(sel.focusNode)) return null;
+    return { anchor: selectionPoint(sel.anchorNode, sel.anchorOffset), focus: selectionPoint(sel.focusNode, sel.focusOffset) };
+  }
+
+  function rememberSelection() {
+    const selection = history && currentSelection();
+    if (selection) history.entries[history.index].selection = selection;
+    return selection;
+  }
+
+  function restorePoint(point) {
+    let node = el;
+    for (const index of point.path) {
+      if (index >= node.childNodes.length) break;
+      node = node.childNodes[index];
+    }
+    const limit = node.nodeType === Node.TEXT_NODE ? node.length : node.childNodes.length;
+    return [node, Math.min(point.offset, limit)];
+  }
+
+  function applyHistory(index) {
+    const entry = history.entries[index];
+    closeFindBar();
+    hideMathGhost();
+    clearSelectedImg();
+    activeTableCell = linkTriggerInfo = null;
+    tableBar.hidden = true;
+    history.index = index;
+    lastInput = inputGroup = null;
+    el.innerHTML = entry.html;
+    refreshStructure();
+    el.focus();
+    if (entry.selection) {
+      window.getSelection().setBaseAndExtent(...restorePoint(entry.selection.anchor), ...restorePoint(entry.selection.focus));
+    } else {
+      setCaretEnd(el.lastElementChild || el);
+    }
+    if (window.App && App.onEditorChange) App.onEditorChange(currentNote, entry.html);
+    notifyHistory();
+  }
+
+  function undo() { if (canUndo()) applyHistory(history.index - 1); }
+  function redo() { if (canRedo()) applyHistory(history.index + 1); }
+
+  function onBeforeInput(e) {
+    if (e.inputType === 'historyUndo' || e.inputType === 'historyRedo') {
+      if (e.cancelable) {
+        e.preventDefault();
+        if (e.inputType === 'historyUndo') undo(); else redo();
+      }
+      return;
+    }
+    if (!history) return;
+    const selection = rememberSelection();
+    const type = e.inputType;
+    const grouped = ['insertText', 'insertCompositionText', 'deleteContentBackward', 'deleteContentForward'].includes(type);
+    inputGroup = grouped ? {
+      type,
+      merge: lastInput && lastInput.type === type && (type === 'insertCompositionText' ||
+        (Date.now() - lastInput.time < 900 && JSON.stringify(selection) === JSON.stringify(lastInput.selection))),
+    } : null;
+  }
+
+  function emitChange(group) {
     if (suppressInput || readOnly || !currentNote) return;
     const html = getCleanHtml();
+    if (history && html !== history.entries[history.index].html) {
+      const selection = currentSelection();
+      const entry = { html, selection };
+      history.entries.splice(history.index + 1);
+      if (group && group.merge && history.index > 0) history.entries[history.index] = entry;
+      else {
+        history.entries.push(entry);
+        history.index++;
+      }
+      // Bound both the number of commands and the cost of retaining large notes.
+      let size = 0;
+      for (let i = history.index; i >= 0; i--) {
+        size += history.entries[i].html.length;
+        if (i < history.index - 1 && (size > 2 * 1024 * 1024 || history.index - i >= 60)) {
+          history.entries.splice(0, i + 1);
+          history.index -= i + 1;
+          break;
+        }
+      }
+      lastInput = group ? { type: group.type, time: Date.now(), selection } : null;
+      notifyHistory();
+    }
     if (window.App && App.onEditorChange) App.onEditorChange(currentNote, html);
   }
 
@@ -320,6 +462,12 @@ const Editor = (function () {
   /* ---------------- 输入、快捷键与 Markdown 自动转换 ---------------- */
   function onInput(e) {
     if (suppressInput || readOnly) return;
+    if (e.inputType === 'historyUndo' || e.inputType === 'historyRedo') {
+      // Some editing clients send a non-cancelable history operation.
+      if (history) applyHistory(Math.max(0, Math.min(history.entries.length - 1,
+        history.index + (e.inputType === 'historyUndo' ? -1 : 1))));
+      return;
+    }
     if (!el.firstChild) {
       el.innerHTML = '<div><br></div>';
       setCaret(el.firstChild, 0);
@@ -328,12 +476,22 @@ const Editor = (function () {
     recalcExistingMath();
     checkMathAtCaret();
     checkNoteLinkTrigger();
-    emitChange();
+    emitChange(inputGroup && inputGroup.type === e.inputType ? inputGroup : null);
+    inputGroup = null;
   }
 
   function onKeyDown(e) {
     if (readOnly) return;
     if (e.isComposing) return;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      const key = e.key.toLowerCase();
+      if (key === 'z' || (key === 'y' && !e.shiftKey)) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (key === 'y' || e.shiftKey) redo(); else undo();
+        return;
+      }
+    }
 
     // 数学建议确认
     if (pendingMath && !mathGhost.hidden && (e.key === 'Tab' || e.key === 'Enter')) {
@@ -847,15 +1005,8 @@ const Editor = (function () {
   function toggleChecklistItem(li) {
     const checked = li.getAttribute('data-checked') !== 'true';
     li.setAttribute('data-checked', checked ? 'true' : 'false');
-    if (Store.settings && Store.settings.autoSortChecklist) {
-      const ul = li.parentElement;
-      setTimeout(() => {
-        if (ul && el.contains(ul)) sortChecklistUl(ul);
-        emitChange();
-      }, 150);
-    } else {
-      emitChange();
-    }
+    if (Store.settings && Store.settings.autoSortChecklist) sortChecklistUl(li.parentElement);
+    emitChange();
   }
 
   function sortChecklistUl(ul) {
@@ -1319,6 +1470,7 @@ const Editor = (function () {
       if (tableBar) tableBar.hidden = true;
       return;
     }
+    rememberSelection();
     const td = closestInEditor(sel.anchorNode, 'td,th');
     activeTableCell = td;
     updateTableBarPos();
@@ -1342,29 +1494,35 @@ const Editor = (function () {
   /* ---------------- 图片插入、粘贴与拖拽 ---------------- */
   async function insertImagesFromPicker() {
     if (readOnly || !currentNote) return;
-    const files = await Bridge.call('pickImages');
-    if (!files || !files.length) return;
+    const owner = currentNote;
+    const files = await Bridge.call('pickImages', { privateMedia: Store.isFolderProtected(owner.folderId) });
+    if (owner !== currentNote || readOnly || !files || !files.length) return;
     el.focus();
     for (const f of files) insertImgElement(f.url, f.fileName, false);
     emitChange();
   }
 
-  function insertImgElement(src, fileName, isSketch) {
+  function imageBlock(src, fileName, isSketch) {
     const attrs = { src, 'data-file': fileName || '', class: isSketch ? 'img-lg' : 'img-md' };
     if (isSketch) attrs['data-sketch'] = 'true';
-    const img = h('img', attrs);
+    return h('div', null, h('img', attrs));
+  }
+
+  function insertImgElement(src, fileName, isSketch) {
     const after = h('div', null, h('br'));
     const sel = window.getSelection();
     const blk = (sel.rangeCount && el.contains(sel.anchorNode) && topBlockOf(sel.anchorNode)) || el.lastElementChild;
-    if (blk) blk.after(h('div', null, img), after);
-    else el.append(h('div', null, img), after);
+    const block = imageBlock(src, fileName, isSketch);
+    if (blk) blk.after(block, after);
+    else el.append(block, after);
     setCaret(after, 0);
   }
 
   async function insertFilesFromPicker() {
     if (readOnly || !currentNote) return;
-    const files = await Bridge.call('pickFiles');
-    if (!files || !files.length) return;
+    const owner = currentNote;
+    const files = await Bridge.call('pickFiles', { privateMedia: Store.isFolderProtected(owner.folderId) });
+    if (owner !== currentNote || readOnly || !files || !files.length) return;
     el.focus();
     for (const f of files) {
       const ext = (f.ext || '').toLowerCase();
@@ -1377,9 +1535,9 @@ const Editor = (function () {
     emitChange();
   }
 
-  function insertAttachmentCard(f) {
+  function attachmentCard(f) {
     const ext = (f.ext || '').toLowerCase();
-    const card = h('div', {
+    return h('div', {
       class: 'att-card',
       contenteditable: 'false',
       'data-file': f.fileName || '',
@@ -1389,6 +1547,10 @@ const Editor = (function () {
       'data-ext': ext,
       'data-expanded': ext === 'pdf' ? 'true' : 'false',
     });
+  }
+
+  function insertAttachmentCard(f) {
+    const card = attachmentCard(f);
     const after = h('div', null, h('br'));
     const sel = window.getSelection();
     const blk = (sel.rangeCount && el.contains(sel.anchorNode) && topBlockOf(sel.anchorNode)) || el.lastElementChild;
@@ -1441,6 +1603,7 @@ const Editor = (function () {
 
   /* ---------------- 内置手绘涂鸦画板 (Sketch Canvas) ---------------- */
   async function openSketchModal(targetImg) {
+    const owner = currentNote;
     if (readOnly || !currentNote) return;
 
     let tool = 'pen'; // pen | marker | eraser | line | rect | arrow
@@ -1630,8 +1793,9 @@ const Editor = (function () {
 
     const dataUrl = canvas.toDataURL('image/png');
     const b64 = dataUrl.split(',')[1];
-    const saved = await Bridge.call('saveMedia', { ext: 'png', base64: b64, sketch: true });
-    if (!saved) return;
+    if (!owner || owner !== currentNote || readOnly) return;
+    const saved = await Bridge.call('saveMedia', { ext: 'png', base64: b64, sketch: true, privateMedia: Store.isFolderProtected(owner.folderId) });
+    if (owner !== currentNote || readOnly || !saved) return;
     if (targetImg && el.contains(targetImg)) {
       targetImg.src = saved.url;
       targetImg.setAttribute('data-file', saved.fileName);
@@ -1643,28 +1807,32 @@ const Editor = (function () {
     emitChange();
   }
 
-  async function saveFileBlobToMedia(file) {
-    const dataUrl = await new Promise((resolve) => {
+  async function saveFileBlobToMedia(file, owner) {
+    const dataUrl = await new Promise((resolve, reject) => {
       const fr = new FileReader();
       fr.onload = () => resolve(fr.result);
+      fr.onerror = fr.onabort = () => reject(new Error('无法读取图片。'));
       fr.readAsDataURL(file);
     });
     const m = String(dataUrl).match(/^data:image\/([a-zA-Z0-9+]+);base64,(.+)$/);
     if (!m) return null;
     let ext = m[1].toLowerCase().replace('jpeg', 'jpg');
     if (!['png', 'jpg', 'gif', 'webp', 'bmp'].includes(ext)) ext = 'png';
-    return Bridge.call('saveMedia', { ext, base64: m[2] });
+    if (owner !== currentNote || readOnly) return null;
+    return Bridge.call('saveMedia', { ext, base64: m[2], privateMedia: Store.isFolderProtected(owner.folderId) });
   }
 
   async function onPaste(e) {
     if (readOnly || !currentNote) return;
+    const owner = currentNote;
     const cd = e.clipboardData;
     if (!cd) return;
     const imgFiles = Array.from(cd.files || []).filter(f => f.type.startsWith('image/'));
     if (imgFiles.length) {
       e.preventDefault();
       for (const f of imgFiles) {
-        const saved = await saveFileBlobToMedia(f);
+        const saved = await saveFileBlobToMedia(f, owner);
+        if (owner !== currentNote || readOnly) return;
         if (saved) insertImgElement(saved.url, saved.fileName);
       }
       emitChange();
@@ -1686,32 +1854,74 @@ const Editor = (function () {
     }
   }
 
-  async function saveAnyFileBlobToMedia(file) {
-    const dataUrl = await new Promise((resolve) => {
+  async function saveAnyFileBlobToMedia(file, owner) {
+    const dataUrl = await new Promise((resolve, reject) => {
       const fr = new FileReader();
       fr.onload = () => resolve(fr.result);
+      fr.onerror = fr.onabort = () => reject(new Error('无法读取附件。'));
       fr.readAsDataURL(file);
     });
     const idx = String(dataUrl).indexOf(';base64,');
     if (idx < 0) return null;
-    return Bridge.call('saveFile', { origName: file.name || 'attachment.bin', base64: String(dataUrl).slice(idx + 8) });
+    if (owner !== currentNote || readOnly) return null;
+    return Bridge.call('saveFile', { origName: file.name || 'attachment.bin', base64: String(dataUrl).slice(idx + 8), privateMedia: Store.isFolderProtected(owner.folderId) });
+  }
+
+  function handleFileDrag(e) {
+    const transfer = e.dataTransfer;
+    if (!transfer) return;
+    const inside = scrollEl.contains(e.target);
+    if (inside && transfer.types.includes('application/x-memo-item')) {
+      e.preventDefault();
+      transfer.dropEffect = 'none';
+      return;
+    }
+    if (!transfer.types.includes('Files')) return;
+    // Stop WebView2 from navigating to a dropped file outside an editable note.
+    e.preventDefault();
+    const editable = inside && currentNote && !readOnly && scrollEl.getClientRects().length > 0;
+    transfer.dropEffect = editable ? 'copy' : 'none';
+    scrollEl.classList.toggle('file-drop-target', !!editable && e.type !== 'drop');
+    if (editable && e.type === 'drop') trackTransfer(e);
   }
 
   async function onDrop(e) {
-    if (readOnly || !currentNote) return;
-    const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+    const owner = currentNote;
+    const files = Array.from(e.dataTransfer.files);
     if (!files.length) return;
-    e.preventDefault();
+    // Attachments are top-level document blocks. Remember their position before
+    // reading the files; focus and selection can change while the host saves them.
+    const before = Array.from(el.children).find(block => {
+      const rect = block.getBoundingClientRect();
+      return rect.height > 0 && e.clientY < rect.top + rect.height / 2;
+    });
+    const blocks = [];
     for (const f of files) {
-      if (f.type.startsWith('image/')) {
-        const saved = await saveFileBlobToMedia(f);
-        if (saved) insertImgElement(saved.url, saved.fileName, false);
-      } else {
-        const saved = await saveAnyFileBlobToMedia(f);
-        if (saved) insertAttachmentCard(saved);
-      }
+      const hasImageType = /^image\/(?:png|jpe?g|gif|webp|bmp)$/i.test(f.type);
+      const isImage = hasImageType || /\.(?:png|jpe?g|gif|webp|bmp)$/i.test(f.name);
+      const saved = hasImageType ? await saveFileBlobToMedia(f, owner) : await saveAnyFileBlobToMedia(f, owner);
+      if (owner !== currentNote || readOnly || !scrollEl.getClientRects().length) return;
+      if (!saved) throw new Error('无法读取“' + f.name + '”');
+      blocks.push(isImage ? imageBlock(saved.url, saved.fileName, false) : attachmentCard(saved));
     }
+    if (before && before.parentNode !== el) return;
+    el.focus({ preventScroll: true });
+    setCaret(el, before ? Array.prototype.indexOf.call(el.childNodes, before) : el.childNodes.length);
+    rememberSelection();
+    const after = h('div', null, h('br'));
+    const batch = document.createDocumentFragment();
+    batch.append(...blocks, after);
+    el.insertBefore(batch, before || null);
+    refreshStructure();
+    setCaret(after, 0);
     emitChange();
+  }
+
+  function trackTransfer(e) {
+    const transfer = e.type === 'paste' ? onPaste(e) : onDrop(e);
+    pendingTransfers.add(transfer);
+    transfer.catch(error => UI.toast('未能插入附件：' + error.message))
+      .finally(() => pendingTransfers.delete(transfer));
   }
 
   /* ---------------- 编辑器右键菜单 ---------------- */
@@ -1923,7 +2133,10 @@ const Editor = (function () {
   return {
     init,
     load,
+    get currentNoteId() { return currentNote && currentNote.id; },
+    undo, redo, canUndo, canRedo, clearHistory,
     getCleanHtml,
+    finishTransfers: () => Promise.all(pendingTransfers),
     updatePaper,
     focusEnd,
     openFormatPopover,

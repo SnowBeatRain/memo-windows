@@ -34,11 +34,24 @@ const Bridge = (function () {
   // 浏览器环境兜底（用于独立调试预览）
   async function fallbackCall(cmd, p) {
     const LS_KEY = 'memo_v2_store';
+    const LS_BACKUP = LS_KEY + '_backup';
     if (cmd === 'loadStore') {
-      return { storeJson: localStorage.getItem(LS_KEY) || null, migratedNotes: [], dataPath: '浏览器本地存储 (LocalStorage)', appVersion: '0.0.3' };
+      return { storeJson: localStorage.getItem(p.backup ? LS_BACKUP : LS_KEY), migratedNotes: [], dataPath: '浏览器本地存储 (LocalStorage)' };
     }
     if (cmd === 'saveStore') {
-      localStorage.setItem(LS_KEY, p.json);
+      const previous = localStorage.getItem(LS_KEY);
+      if (p.secureBackup) localStorage.removeItem(LS_BACKUP);
+      try {
+        localStorage.setItem(LS_KEY, p.json);
+      } catch (e) {
+        if (p.preserveBackup || e.name !== 'QuotaExceededError' || localStorage.getItem(LS_BACKUP) === null) throw e;
+        localStorage.removeItem(LS_BACKUP);
+        localStorage.setItem(LS_KEY, p.json);
+      }
+      if (!p.preserveBackup && previous !== null) {
+        try { localStorage.setItem(LS_BACKUP, p.secureBackup ? p.json : previous); }
+        catch (e) { if (e.name !== 'QuotaExceededError') throw e; }
+      }
       return { ok: true };
     }
     if (cmd === 'saveMedia') {
@@ -123,7 +136,14 @@ const Bridge = (function () {
 
 /* ---------------- AES-256-GCM 密码学模块 ---------------- */
 const CryptoBox = (function () {
-  const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
+  function b64(buf) {
+    const bytes = new Uint8Array(buf);
+    const parts = [];
+    for (let i = 0; i < bytes.length; i += 32768) {
+      parts.push(String.fromCharCode(...bytes.subarray(i, i + 32768)));
+    }
+    return btoa(parts.join(''));
+  }
   const unb64 = str => Uint8Array.from(atob(str), c => c.charCodeAt(0));
   const enc = new TextEncoder(), dec = new TextDecoder();
 
@@ -186,9 +206,14 @@ const Store = (function () {
 
   let data = null;
   let dataPath = '';
-  let appVersion = '0.0.3';
+  let appVersion = '';
   let sessionVaultKey = null;
   const sessionHtml = new Map(); // noteId -> decrypted html in RAM
+  const pendingEncryptedEdits = new Map(); // noteId -> latest encryption completion
+  let saveQueue = Promise.resolve();
+  let privacyRevision = 0;
+  let savedPrivacyRevision = 0;
+  let locking = null;
   let idleTimer = null;
 
   const DEFAULT_SETTINGS = {
@@ -324,23 +349,133 @@ const Store = (function () {
 
   const saveDebounced = debounce(() => persistNow(), 350);
 
-  async function persistNow() {
+  function protectionRoot(folderId, folders) {
+    let root = null;
+    let folder = folders.get(folderId);
+    const visited = new Set();
+    while (folder && !visited.has(folder.id)) {
+      if (folder.protected) root = folder;
+      visited.add(folder.id);
+      folder = folders.get(folder.parentId);
+    }
+    return root;
+  }
+
+  function folderProtection(id) {
+    return protectionRoot(id, new Map(data.folders.map(f => [f.id, f])));
+  }
+  function isFolderProtected(id) { return !!folderProtection(id); }
+  function isFolderSealed(id) {
+    const root = folderProtection(id);
+    return !!(root && root.vault);
+  }
+  function requireOpenFolder(id) {
+    if (isFolderSealed(id)) throw new Error('请先解锁文件夹。');
+  }
+
+  // Only the outermost protected folder is visible on disk. A separately protected
+  // child keeps its flag inside the parent's ciphertext when the parent is opened.
+  async function writeSnapshot() {
     if (!data) return;
-    try {
-      await Bridge.call('saveStore', { json: JSON.stringify(data) });
-    } catch (e) {
-      console.error('Save failed:', e);
+    const revision = privacyRevision;
+    const disk = JSON.parse(JSON.stringify(data));
+    const folders = new Map(disk.folders.map(f => [f.id, f]));
+    const owners = new Map();
+    const groups = new Map();
+    for (const folder of disk.folders) {
+      const owner = protectionRoot(folder.id, folders);
+      if (!owner) continue;
+      owners.set(folder.id, owner);
+      if (owner.vault) continue; // ciphertext loaded from disk and still closed
+      if (!groups.has(owner.id)) groups.set(owner.id, { rootId: owner.id, folders: [], notes: [] });
+      groups.get(owner.id).folders.push(folder);
+    }
+    disk.notes = disk.notes.filter(note => {
+      const owner = owners.get(note.folderId);
+      if (!owner) return true;
+      if (owner.vault) throw new Error('文件夹已锁定，无法写入新内容。');
+      groups.get(owner.id).notes.push(note);
+      return false;
+    });
+    disk.folders = disk.folders.filter(f => !owners.has(f.id) || owners.get(f.id) === f);
+    const key = sessionVaultKey;
+    for (const [id, group] of groups) {
+      if (!key) throw new Error('请先解锁文件夹。');
+      const root = folders.get(id);
+      const vault = await CryptoBox.encryptText(key, JSON.stringify(group));
+      const shell = { id: root.id, name: root.name, parentId: root.parentId, system: !!root.system, protected: true, vault };
+      disk.folders[disk.folders.indexOf(root)] = shell;
+    }
+    const finalizeMedia = key && await FolderMedia.prepare(
+      Array.from(groups.values()).flatMap(group => group.notes), disk.notes, key);
+    await Bridge.call('saveStore', { json: JSON.stringify(disk), secureBackup: revision > savedPrivacyRevision });
+    savedPrivacyRevision = revision;
+    if (finalizeMedia) await finalizeMedia();
+    return disk;
+  }
+
+  function persistNow(requireSuccess = false) {
+    const saving = saveQueue.then(writeSnapshot);
+    // Preserve save order even when an earlier write failed.
+    saveQueue = saving.catch(e => console.error('Save failed:', e));
+    return requireSuccess ? saving : saveQueue;
+  }
+
+  async function finishEncryptedEdits() {
+    while (pendingEncryptedEdits.size) {
+      const [id, pending] = pendingEncryptedEdits.entries().next().value;
+      try {
+        await pending;
+      } catch (e) {
+        if (pendingEncryptedEdits.get(id) !== pending) continue;
+        if (!sessionVaultKey || !sessionHtml.has(id)) throw new Error('加锁笔记有未保存的修改，请先检查该笔记。');
+        await encryptEdit(getNote(id), sessionHtml.get(id));
+      }
     }
   }
 
+  async function flushForUpdate() {
+    if (!data) throw new Error('笔记仍在加载，请稍后再试。');
+    await finishEncryptedEdits();
+    saveDebounced.cancel();
+    return persistNow(true);
+  }
+
+  async function loadLibrary() {
+    let readError = null;
+    for (const backup of [false, true]) {
+      let res, parsed;
+      try {
+        res = await Bridge.call('loadStore', { backup });
+        if (res.storeJson === null) {
+          if (backup && !readError) return { res, parsed: null };
+          continue;
+        }
+        parsed = JSON.parse(res.storeJson);
+        const records = list => Array.isArray(list) && list.every(item => item && typeof item.id === 'string');
+        if (!parsed || !records(parsed.notes) || (parsed.folders != null && !records(parsed.folders)) ||
+            (parsed.smartFolders != null && !records(parsed.smartFolders))) {
+          throw new Error('笔记库格式无效。');
+        }
+      } catch (e) {
+        readError = e;
+        continue;
+      }
+      if (backup) {
+        await Bridge.call('saveStore', { json: res.storeJson, preserveBackup: true });
+        UI.toast('已从上次备份恢复笔记库');
+      }
+      return { res, parsed };
+    }
+    throw new Error('无法读取笔记库及其备份。请检查存储权限，或恢复可用的备份后重试。');
+  }
+
   async function init() {
-    const res = await Bridge.call('loadStore');
+    const { res, parsed } = await loadLibrary();
     dataPath = res.dataPath || '';
     if (res.appVersion) appVersion = res.appVersion;
-    if (res.storeJson) {
-      try { data = JSON.parse(res.storeJson); } catch (e) { data = null; }
-    }
-    if (!data || !Array.isArray(data.notes)) {
+    data = parsed;
+    if (!data) {
       data = makeInitialStore();
       if (Array.isArray(res.migratedNotes) && res.migratedNotes.length > 0) {
         const migrated = res.migratedNotes.map(m => buildNoteFromHtml({
@@ -354,7 +489,7 @@ const Store = (function () {
         const hasActiveMigrated = migrated.some(n => !n.deletedAt);
         data.notes = hasActiveMigrated ? migrated : data.notes.concat(migrated);
       }
-      await persistNow();
+      await persistNow(true);
     } else {
       data.settings = Object.assign({}, DEFAULT_SETTINGS, data.settings || {});
       if (!data.folders || !data.folders.find(f => f.id === 'notes')) {
@@ -381,9 +516,14 @@ const Store = (function () {
     clearTimeout(idleTimer);
     const mins = Number(data && data.settings && data.settings.autoLockMinutes) || 0;
     if (mins > 0 && sessionVaultKey) {
-      idleTimer = setTimeout(() => {
-        lockSessionNow();
-        if (window.App && App.onSessionLocked) App.onSessionLocked();
+      idleTimer = setTimeout(async () => {
+        try {
+          await lockSessionNow();
+          if (window.App && App.onSessionLocked) App.onSessionLocked();
+        } catch (e) {
+          UI.toast('自动上锁失败：' + e.message);
+          resetIdleLockTimer();
+        }
       }, mins * 60 * 1000);
     }
   }
@@ -395,42 +535,125 @@ const Store = (function () {
 
   async function setupPassword(password, hint) {
     const res = await CryptoBox.createVault(password, hint);
+    await FolderMedia.unlock(res.vaultKey);
     data.lockConfig = res.config;
     sessionVaultKey = res.vaultKey;
     resetIdleLockTimer();
-    await persistNow();
+    await persistNow(true);
+  }
+
+  async function openFolderVaults(key) {
+    if (locking) await locking;
+    const shells = data.folders.filter(f => f.vault);
+    const contents = [];
+    for (const shell of shells) {
+      const group = JSON.parse(await CryptoBox.decryptText(key, shell.vault));
+      if (group.rootId !== shell.id || !group.folders.some(f => f.id === shell.id) || !Array.isArray(group.notes)) {
+        throw new Error('加密文件夹数据不完整。');
+      }
+      contents.push(group);
+    }
+    await FolderMedia.unlock(key);
+    for (const group of contents) {
+      const root = getFolder(group.rootId);
+      if (!root.vault) continue;
+      delete root.vault;
+      for (const folder of group.folders) {
+        if (folder.id === root.id) Object.assign(root, folder);
+        else data.folders.push(folder);
+      }
+      for (const note of group.notes) data.notes.push(note);
+    }
+    sessionVaultKey = key;
+    resetIdleLockTimer();
+    purgeExpiredTrash();
+    // Retry any interrupted media conversion after unlocking.
+    if (shells.length) await persistNow(true);
   }
 
   async function unlockWithPassword(password) {
     if (!data.lockConfig) return false;
+    let key;
     try {
-      sessionVaultKey = await CryptoBox.unlockVault(password, data.lockConfig);
-      resetIdleLockTimer();
-      return true;
+      key = await CryptoBox.unlockVault(password, data.lockConfig);
     } catch (e) {
       return false;
     }
+    await openFolderVaults(key);
+    return true;
   }
 
   async function changePassword(oldPw, newPw, newHint) {
     const vk = await CryptoBox.unlockVault(oldPw, data.lockConfig);
+    await openFolderVaults(vk);
     data.lockConfig = await CryptoBox.rewrapVault(vk, newPw, newHint);
-    sessionVaultKey = vk;
-    await persistNow();
+    await persistNow(true);
   }
 
   function lockSessionNow() {
+    if (!locking) locking = sealSession().finally(() => { locking = null; });
+    return locking;
+  }
+
+  async function sealSession() {
+    if (!sessionVaultKey) return;
+    if (typeof Editor !== 'undefined') await Editor.finishTransfers();
+    let disk;
+    let before;
+    do {
+      await finishEncryptedEdits();
+      before = JSON.stringify(data);
+      disk = await flushForUpdate();
+    } while (before !== JSON.stringify(data));
+    const visible = new Map(disk.folders.map(f => [f.id, f]));
+    data.folders = data.folders.filter(f => visible.has(f.id)).map(f => visible.get(f.id).vault ? visible.get(f.id) : f);
+    const publicNotes = new Set(disk.notes.map(n => n.id));
+    data.notes = data.notes.filter(n => publicNotes.has(n.id));
     sessionVaultKey = null;
     sessionHtml.clear();
     clearTimeout(idleTimer);
+    await FolderMedia.lock();
+  }
+
+  async function protectFolder(folderId) {
+    if (locking) await locking;
+    const folder = getFolder(folderId);
+    if (!folder || !sessionVaultKey) throw new Error('请先输入备忘录密码。');
+    const wasProtected = !!folder.protected;
+    folder.protected = true;
+    const revision = ++privacyRevision;
+    try {
+      await flushForUpdate();
+    } catch (e) {
+      if (!wasProtected && savedPrivacyRevision < revision) delete folder.protected;
+      throw e;
+    }
+  }
+
+  async function unprotectFolder(folderId) {
+    if (locking) await locking;
+    const folder = getFolder(folderId);
+    if (!folder || !sessionVaultKey || folder.vault) throw new Error('请先解锁文件夹。');
+    if (!folder.protected) throw new Error('此文件夹继承上级文件夹的保护。');
+    delete folder.protected;
+    const revision = ++privacyRevision;
+    try {
+      await flushForUpdate();
+    } catch (e) {
+      if (savedPrivacyRevision < revision) folder.protected = true;
+      throw e;
+    }
   }
 
   async function getNoteHtml(note) {
+    if (getNote(note.id) !== note) return null;
     if (!note.locked) return note.html || '';
-    if (!sessionVaultKey) return null;
+    const key = sessionVaultKey;
+    if (!key) return null;
     if (sessionHtml.has(note.id)) return sessionHtml.get(note.id);
     if (!note.enc) return '';
-    const html = await CryptoBox.decryptText(sessionVaultKey, note.enc);
+    const html = await CryptoBox.decryptText(key, note.enc);
+    if (sessionVaultKey !== key || getNote(note.id) !== note) return null;
     sessionHtml.set(note.id, html);
     return html;
   }
@@ -461,6 +684,7 @@ const Store = (function () {
     note.enc = null;
     note.html = html;
     Object.assign(note, analyzeHtml(html));
+    pendingEncryptedEdits.delete(note.id);
     sessionHtml.delete(note.id);
     await persistNow();
   }
@@ -486,7 +710,20 @@ const Store = (function () {
     if (note.history.length > MAX_HISTORY) note.history.length = MAX_HISTORY;
   }
 
+  function encryptEdit(note, html) {
+    const pending = CryptoBox.encryptText(sessionVaultKey, html).then(ciphertext => {
+      // 连续输入时，较早的加密任务可能最后返回。
+      if (pendingEncryptedEdits.get(note.id) === pending) {
+        note.enc = ciphertext;
+        pendingEncryptedEdits.delete(note.id);
+      }
+    });
+    pendingEncryptedEdits.set(note.id, pending);
+    return pending;
+  }
+
   async function updateNoteHtml(note, html, touchTime) {
+    if (getNote(note.id) !== note) return; // an editor callback from a folder that has just sealed
     const meta = analyzeHtml(html);
     if (!note.locked && note.html) {
       maybePushHistory(note, note.html, html, false);
@@ -504,7 +741,7 @@ const Store = (function () {
       note.hasUnchecked = meta.hasUnchecked;
       note.hasAttachment = meta.hasAttachment;
       sessionHtml.set(note.id, html);
-      if (sessionVaultKey) note.enc = await CryptoBox.encryptText(sessionVaultKey, html);
+      await encryptEdit(note, html);
     } else {
       note.html = html;
       Object.assign(note, meta);
@@ -536,9 +773,13 @@ const Store = (function () {
 
   function ensureFolderPath(chain, fallbackFolderId) {
     if (!Array.isArray(chain) || !chain.length) {
-      return (fallbackFolderId && data.folders.some(f => f.id === fallbackFolderId)) ? fallbackFolderId : 'notes';
+      const dest = getFolder(fallbackFolderId) ? fallbackFolderId : 'notes';
+      requireOpenFolder(dest);
+      return dest;
     }
-    let parentId = null;
+    // Preserve imported folder hierarchies inside the selected private destination.
+    let parentId = fallbackFolderId && isFolderProtected(fallbackFolderId) ? fallbackFolderId : null;
+    requireOpenFolder(parentId);
     for (const rawName of chain) {
       const name = String(rawName || '').trim();
       if (!name) continue;
@@ -547,9 +788,12 @@ const Store = (function () {
         existing = { id: 'f_' + uid(), name, parentId, system: false, sortBy: null, sortDir: null, collapsed: false };
         data.folders.push(existing);
       }
+      requireOpenFolder(existing.id);
       parentId = existing.id;
     }
-    return parentId || 'notes';
+    const dest = parentId || 'notes';
+    requireOpenFolder(dest);
+    return dest;
   }
 
   function buildAttachmentCardHtml(att) {
@@ -601,6 +845,7 @@ const Store = (function () {
     const tag = data.settings.newNoteStart || 'h1';
     const html = initialHtml != null ? initialHtml : ('<' + tag + '><br></' + tag + '>');
     const validFolder = (folderId && data.folders.some(f => f.id === folderId)) ? folderId : 'notes';
+    requireOpenFolder(validFolder);
     const n = buildNoteFromHtml({
       id: uid(),
       folderId: validFolder,
@@ -636,30 +881,38 @@ const Store = (function () {
   }
 
   function recoverNotes(ids, toFolderId) {
+    if (toFolderId && (!getFolder(toFolderId) || isFolderSealed(toFolderId))) return false;
     ids.forEach(id => {
       const n = getNote(id);
       if (!n) return;
+      if (toFolderId && !isFolderProtected(n.folderId) && isFolderProtected(toFolderId)) privacyRevision++;
       n.deletedAt = null;
       if (toFolderId) n.folderId = toFolderId;
       else if (!data.folders.some(f => f.id === n.folderId)) n.folderId = 'notes';
     });
     saveDebounced();
+    return true;
   }
 
   function purgeNotes(ids) {
     const set = new Set(ids);
     data.notes = data.notes.filter(n => !set.has(n.id));
-    ids.forEach(id => sessionHtml.delete(id));
+    ids.forEach(id => {
+      sessionHtml.delete(id);
+      pendingEncryptedEdits.delete(id);
+    });
     saveDebounced();
   }
 
   function moveNotes(ids, folderId) {
-    if (!data.folders.some(f => f.id === folderId)) return;
+    if (!getFolder(folderId) || isFolderSealed(folderId)) return false;
+    if (isFolderProtected(folderId) && ids.some(id => getNote(id) && !isFolderProtected(getNote(id).folderId))) privacyRevision++;
     ids.forEach(id => {
       const n = getNote(id);
       if (n) { n.folderId = folderId; n.deletedAt = null; }
     });
     saveDebounced();
+    return true;
   }
 
   function getNote(id) { return data.notes.find(n => n.id === id) || null; }
@@ -667,6 +920,7 @@ const Store = (function () {
   function getSmartFolder(id) { return data.smartFolders.find(f => f.id === id) || null; }
 
   function createFolder(name, parentId) {
+    requireOpenFolder(parentId);
     const f = { id: 'f_' + uid(), name, parentId: parentId || null, system: false, sortBy: null, sortDir: null, collapsed: false };
     data.folders.push(f);
     saveDebounced();
@@ -683,13 +937,14 @@ const Store = (function () {
 
   function moveFolder(folderId, newParentId) {
     const f = getFolder(folderId);
-    if (!f || f.system) return false;
+    if (!f || f.system || isFolderSealed(folderId) || isFolderSealed(newParentId)) return false;
     if (newParentId) {
       const desc = descendantFolderIds(folderId);
       if (desc.includes(newParentId)) return false;
       const pf = getFolder(newParentId);
       if (!pf || pf.system) return false;
     }
+    if (!isFolderProtected(folderId) && isFolderProtected(newParentId)) privacyRevision++;
     f.parentId = newParentId || null;
     saveDebounced();
     return true;
@@ -697,14 +952,19 @@ const Store = (function () {
 
   function deleteFolder(folderId) {
     const f = getFolder(folderId);
-    if (!f || f.system) return;
+    if (!f || f.system) return false;
     const ids = new Set(descendantFolderIds(folderId));
+    if (data.folders.some(folder => ids.has(folder.id) && folder.protected)) return false;
+    const trashFolder = isFolderProtected(f.id) ? f.parentId : 'notes';
+    if (isFolderSealed(trashFolder)) return false;
+    if (isFolderProtected(trashFolder)) privacyRevision++;
     const now = Date.now();
     data.notes.forEach(n => {
-      if (ids.has(n.folderId) && !n.deletedAt) { n.deletedAt = now; n.folderId = 'notes'; n.pinned = false; }
+      if (ids.has(n.folderId)) { n.deletedAt = n.deletedAt || now; n.folderId = trashFolder; n.pinned = false; }
     });
     data.folders = data.folders.filter(x => !ids.has(x.id));
     saveDebounced();
+    return true;
   }
 
   /* ---------------- 智能文件夹规则匹配 ---------------- */
@@ -834,6 +1094,7 @@ const Store = (function () {
     setDataPath(p) { if (p) dataPath = p; },
     save: saveDebounced,
     flush: persistNow,
+    flushForUpdate,
     analyzeHtml,
     buildNoteFromHtml,
     createNote,
@@ -862,6 +1123,10 @@ const Store = (function () {
     importParsedNotes,
     // Lock APIs
     hasPassword,
+    isFolderProtected,
+    isFolderSealed,
+    protectFolder,
+    unprotectFolder,
     isUnlockedSession,
     getPasswordHint,
     setupPassword,

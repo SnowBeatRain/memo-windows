@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.0.6] - 2026-12-06
+
+- Reorganized the folder sidebar into scrollable groups with Recently Deleted pinned at the bottom. New Folder is beside the sidebar title, and New Note is in the note list.
+- Drop documents and images into the active note, including the blank space below its text. A group of files dropped together can be undone or redone in one step.
+- Added Undo and Redo controls to the note editor, with separate editing history for each note.
+- Reworked desktop Settings into five keyboard-accessible categories with light and dark appearance previews.
+- Added password protection to note folders. Descendants, notes and their history are encrypted together, and local attachments used exclusively by protected folders are encrypted on disk.
+- Added a manual update check in Settings. Installed and portable copies can download a verified GitHub release, save open notes, and restart in place.
+- Recover from a damaged note store using the local backup. Changing the data folder now checks for an existing library before copying notes or attachments.
+
 ## [0.0.3] - 2026-12-05
 
 ### Added

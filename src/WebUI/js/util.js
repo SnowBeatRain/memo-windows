@@ -42,6 +42,8 @@ function debounce(fn, ms) {
 
 /* ---------------- 图标（SF Symbols 风格） ---------------- */
 const ICON_PATHS = {
+  undo: '<path d="m8 4-5 5 5 5M3 9h11a6 6 0 0 1 0 12h-3"/>',
+  redo: '<path d="m16 4 5 5-5 5m5-5H10a6 6 0 0 0 0 12h3"/>',
   sidebar: '<rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M9.5 4.5v15M5.5 8h2M5.5 11h2"/>',
   list: '<path d="M9 6.5h11M9 12h11M9 17.5h11"/><circle cx="4.8" cy="6.5" r="1.1" fill="currentColor"/><circle cx="4.8" cy="12" r="1.1" fill="currentColor"/><circle cx="4.8" cy="17.5" r="1.1" fill="currentColor"/>',
   gallery: '<rect x="3.5" y="3.5" width="7.5" height="7.5" rx="2"/><rect x="13" y="3.5" width="7.5" height="7.5" rx="2"/><rect x="3.5" y="13" width="7.5" height="7.5" rx="2"/><rect x="13" y="13" width="7.5" height="7.5" rx="2"/>',
@@ -654,8 +656,11 @@ const UI = (function () {
   function modal(opts) {
     return new Promise((resolve) => {
       const layer = $('#modal-layer');
+      const previousFocus = document.activeElement;
+      const previousDialog = layer.querySelector('.modal-back:not(.closing):last-child');
+      if (previousDialog) previousDialog.inert = true;
       const back = h('div', { class: 'modal-back' });
-      const box = h('div', { class: 'modal' + (opts.wide ? ' wide' : '') + (opts.cls ? ' ' + opts.cls : '') });
+      const box = h('div', { class: 'modal' + (opts.wide ? ' wide' : '') + (opts.cls ? ' ' + opts.cls : ''), role: 'dialog', 'aria-modal': 'true', 'aria-label': opts.ariaLabel || opts.title, tabindex: -1 });
       if (opts.icon) box.appendChild(h('div', { class: 'modal-icon', html: icon(opts.icon) }));
       if (opts.title) box.appendChild(h('div', { class: 'modal-title', text: opts.title }));
       if (opts.message) box.appendChild(h('div', { class: 'modal-msg', text: opts.message }));
@@ -663,13 +668,16 @@ const UI = (function () {
       const btns = h('div', { class: 'modal-btns' + ((opts.buttons || []).length > 2 ? ' vertical' : '') });
       let done = false;
       const finish = (val) => {
-        if (done) return;
+        if (done || (opts.canClose && !opts.canClose())) return;
         if (opts.validate && val !== null && val !== false) {
           const err = opts.validate(val);
           if (err) { const m = box.querySelector('.modal-err') || box.insertBefore(h('div', { class: 'modal-err' }), btns); m.textContent = err; return; }
         }
         done = true;
         back.classList.add('closing');
+        back.inert = true;
+        if (previousDialog) previousDialog.inert = false;
+        if (previousFocus && previousFocus.isConnected) previousFocus.focus({ preventScroll: true });
         setTimeout(() => back.remove(), 120);
         document.removeEventListener('keydown', onKey, true);
         resolve(val);
@@ -685,8 +693,20 @@ const UI = (function () {
       back.appendChild(box);
       layer.appendChild(back);
       const onKey = (e) => {
+        if (back.inert || done) return;
+        if (e.key === 'Tab') {
+          const fields = $$('button, input, select, textarea, a[href], [tabindex]', box)
+            .filter(el => el.tabIndex >= 0 && !el.disabled && !el.closest('[inert]') && el.getClientRects().length);
+          const first = fields[0], last = fields[fields.length - 1];
+          if (!fields.length || !box.contains(document.activeElement) ||
+              (e.shiftKey ? document.activeElement === first : document.activeElement === last)) {
+            e.preventDefault();
+            ((e.shiftKey ? last : first) || box).focus();
+          }
+          return;
+        }
         if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(opts.cancelValue !== undefined ? opts.cancelValue : null); }
-        else if (e.key === 'Enter' && !e.shiftKey && e.target.tagName !== 'TEXTAREA' && !e.isComposing) {
+        else if (e.key === 'Enter' && !e.shiftKey && e.target.matches('input:not([type=radio]):not([type=checkbox])') && !e.isComposing) {
           const p = (opts.buttons || []).find(b => b.primary);
           if (p) { e.preventDefault(); e.stopPropagation(); finish(typeof p.value === 'function' ? p.value() : p.value); }
         }
@@ -694,7 +714,12 @@ const UI = (function () {
       document.addEventListener('keydown', onKey, true);
       back.addEventListener('mousedown', (e) => { if (e.target === back && opts.dismissable !== false) finish(opts.cancelValue !== undefined ? opts.cancelValue : null); });
       box._finish = finish;
-      setTimeout(() => { const f = box.querySelector('[autofocus], input, textarea, select'); if (f) { f.focus(); if (f.select) f.select(); } else { const p = box.querySelector('.modal-btn.primary'); if (p) p.focus(); } }, 30);
+      setTimeout(() => {
+        if (done || back.inert) return;
+        const f = opts.initialFocus || box.querySelector('[autofocus]') || box.querySelector('input, textarea, select') || box.querySelector('.modal-btn.primary') || box;
+        f.focus();
+        if (typeof f.select === 'function') f.select();
+      }, 30);
       if (opts.onOpen) opts.onOpen(box, finish);
     });
   }

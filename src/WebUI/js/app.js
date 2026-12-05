@@ -15,6 +15,10 @@ const App = (function () {
   let dragPayload = null; // { type: 'notes'|'folder', ids?: string[], folderId?: string }
   let attTab = 'media';
   let attQuery = '';
+  let quickNoteSequence = 0;
+  let editorSelectionGeneration = 0;
+  let folderBeforeLock = null;
+  const softwareUpdate = { version: '', downloaded: false, busy: false, status: '', refresh: null };
 
   const PAPER_OPTIONS = [
     { id: 'none',    label: '空白',   cls: '' },
@@ -28,8 +32,18 @@ const App = (function () {
 
   async function boot() {
     paintStaticIcons();
+    try {
+      await Store.init();
+    } catch (e) {
+      const actions = h('div', { class: 'multi-actions' });
+      if (Bridge.isWV2) actions.appendChild(h('button', { class: 'pill-btn', text: '打开数据目录', onclick: () => Bridge.call('openDataFolder') }));
+      actions.appendChild(h('button', { class: 'primary-btn', text: '重新加载', onclick: () => location.reload() }));
+      $('#app').replaceChildren(h('section', { class: 'center-state', role: 'alert' },
+        h('div', { class: 'cs-title', text: '无法打开笔记库' }),
+        h('div', { class: 'cs-sub muted', text: e.message }), actions));
+      return;
+    }
     Editor.init();
-    await Store.init();
 
     applyTheme();
     window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
@@ -42,11 +56,32 @@ const App = (function () {
     bindResizers();
     bindGlobalShortcuts();
 
-    window.onHostEvent = (ev, payload) => {
+    window.onHostEvent = async (ev, payload) => {
       if (ev === 'beforeClose') {
-        Store.flush();
+        const sequence = quickNoteSequence;
+        document.body.inert = true;
+        let ok = false;
+        try {
+          await Editor.finishTransfers();
+          await Store.flushForUpdate();
+          ok = true;
+        } catch (e) { UI.toast('保存失败，应用将保持打开：' + e.message); }
+        finally {
+          await Bridge.call('finishCloseSave', { ok, sequence });
+          document.body.inert = false;
+        }
       } else if (ev === 'quickNote') {
-        handleIncomingQuickNote(payload || {});
+        let saved = false;
+        try {
+          saved = await handleIncomingQuickNote(payload || {});
+        } catch (e) {
+          UI.toast('速记保存失败：' + e.message);
+        } finally {
+          if (payload && Number.isInteger(payload.sequence)) {
+            quickNoteSequence = payload.sequence;
+            await Bridge.call('finishQuickNote', { sequence: quickNoteSequence, saved });
+          }
+        }
       }
     };
     window.addEventListener('beforeunload', () => { Store.flush(); });
@@ -69,6 +104,8 @@ const App = (function () {
 
     $('#btn-back').innerHTML = icon('chevL');
     $('#btn-compose').innerHTML = icon('compose');
+    $('#btn-undo').innerHTML = icon('undo');
+    $('#btn-redo').innerHTML = icon('redo');
     $('#btn-format').innerHTML = icon('format');
     $('#btn-checklist').innerHTML = icon('checklist');
     $('#btn-table').innerHTML = icon('table');
@@ -79,7 +116,7 @@ const App = (function () {
     $('#btn-share').innerHTML = icon('share');
     $('#btn-more').innerHTML = icon('more');
 
-    $('#btn-new-folder').innerHTML = icon('folderPlus') + '<span>新建文件夹</span>';
+    $('#btn-new-folder').innerHTML = icon('folderPlus');
     $('#btn-settings').innerHTML = icon('gear');
 
     $('.lock-big').innerHTML = icon('lock');
@@ -110,17 +147,21 @@ const App = (function () {
     });
   }
 
-  function handleIncomingQuickNote(p) {
+  async function handleIncomingQuickNote(p) {
     const text = String(p.content || '').trim();
+    if (Store.isFolderSealed('notes')) {
+      await Bridge.call('showMainWindow');
+      if (!(await ensureUnlockedSession())) return false;
+    }
     if (!text && p.openInMain) {
       if (nav.kind === 'attachments' || nav.kind === 'trash') nav = { kind: 'all' };
       updateViewModeClasses();
-      handleNewNote();
-      return;
+      await handleNewNote();
+      return true;
     }
-    if (!text) return;
+    if (!text) return true;
     const note = Store.createNote('notes', textToHtml(text));
-    Store.flush();
+    await Store.flushForUpdate();
     if (p.openInMain) {
       nav = { kind: 'all' };
       selectedIds = new Set([note.id]);
@@ -133,6 +174,7 @@ const App = (function () {
       renderAll(false);
       UI.toast('已保存快速备忘录');
     }
+    return true;
   }
 
   function updateViewModeClasses() {
@@ -142,8 +184,17 @@ const App = (function () {
     const app = $('#app');
     app.classList.toggle('att-mode', isAtt);
     $('#attpane').hidden = !isAtt;
-    app.classList.toggle('gallery-grid', !isAtt && vm === 'gallery' && !galleryEditing);
+    const sealed = nav.kind === 'folder' && Store.isFolderSealed(nav.id);
+    app.classList.toggle('gallery-grid', !isAtt && vm === 'gallery' && !galleryEditing && !sealed);
     app.classList.toggle('gallery-open', !isAtt && vm === 'gallery' && galleryEditing);
+    const editorOpen = app.classList.contains('gallery-open');
+    const compose = $('#btn-compose');
+    compose.disabled = nav.kind === 'trash';
+    const composeBar = isAtt ? $('.att-toolbar') : editorOpen ? $('.editor-toolbar') : $('.list-head');
+    if (compose.parentElement !== composeBar) composeBar.insertBefore(compose, editorOpen ? $('#btn-undo') : null);
+    const sidebarToggle = $('#btn-sidebar2');
+    const toggleBar = editorOpen ? $('.editor-toolbar') : $('.list-toolbar');
+    if (sidebarToggle.parentElement !== toggleBar) toggleBar.prepend(sidebarToggle);
     $('#btn-back').hidden = !(!isAtt && vm === 'gallery' && galleryEditing);
     $('#notelist').classList.toggle('gallery', vm === 'gallery');
   }
@@ -156,9 +207,9 @@ const App = (function () {
     const activeNotes = notes.filter(n => !n.deletedAt);
     const trashCount = notes.filter(n => !!n.deletedAt).length;
 
-    // 顶部区
-    tree.appendChild(h('div', { class: 'sb-sec-title' }, '文件夹'));
-    tree.appendChild(makeSidebarRow({
+    const library = h('div', { class: 'sb-group' });
+    tree.appendChild(library);
+    library.appendChild(makeSidebarRow({
       active: nav.kind === 'all',
       iconName: 'tray',
       name: '所有备忘录',
@@ -166,14 +217,8 @@ const App = (function () {
       onclick: () => switchNav({ kind: 'all' }),
     }));
 
-    // 默认「备忘录」与层级用户文件夹
-    const defaultFolder = Store.getFolder('notes');
-    if (defaultFolder) {
-      tree.appendChild(makeFolderNode(defaultFolder, 0, activeNotes));
-    }
-
     const attCount = Store.allAttachments().length;
-    tree.appendChild(makeSidebarRow({
+    library.appendChild(makeSidebarRow({
       active: nav.kind === 'attachments',
       iconName: 'paperclip',
       name: '附件浏览',
@@ -187,23 +232,27 @@ const App = (function () {
       ondrop: e => {
         if (dragPayload && dragPayload.type === 'folder') {
           e.preventDefault();
-          if (Store.moveFolder(dragPayload.folderId, null)) renderSidebar();
+          moveFolderTo(dragPayload.folderId, null);
         }
       },
-    }, '我的文件夹');
+    }, '本机文件夹');
 
+    tree.appendChild(rootSection);
+    const localFolders = h('div', { class: 'sb-group' });
+    tree.appendChild(localFolders);
+    const defaultFolder = Store.getFolder('notes');
+    if (defaultFolder) renderFolderSubtree(localFolders, defaultFolder, 0, activeNotes);
     const topUserFolders = Store.data.folders.filter(f => !f.system && !f.parentId);
-    if (topUserFolders.length) {
-      tree.appendChild(rootSection);
-      topUserFolders.forEach(f => renderFolderSubtree(tree, f, 0, activeNotes));
-    }
+    topUserFolders.forEach(f => renderFolderSubtree(localFolders, f, 0, activeNotes));
 
     // 智能文件夹
     if (Store.data.smartFolders.length) {
       tree.appendChild(h('div', { class: 'sb-sec-title' }, '智能文件夹'));
+      const smartFolders = h('div', { class: 'sb-group' });
+      tree.appendChild(smartFolders);
       Store.data.smartFolders.forEach(sf => {
         const cnt = activeNotes.filter(n => Store.matchSmartFolder(n, sf)).length;
-        tree.appendChild(makeSidebarRow({
+        smartFolders.appendChild(makeSidebarRow({
           active: nav.kind === 'smart' && nav.id === sf.id,
           iconName: 'smart',
           name: sf.name,
@@ -215,7 +264,7 @@ const App = (function () {
     }
 
     // 最近删除
-    tree.appendChild(makeSidebarRow({
+    $('#sidebar-trash').replaceChildren(makeSidebarRow({
       cls: 'trash',
       active: nav.kind === 'trash',
       iconName: 'trash',
@@ -236,14 +285,16 @@ const App = (function () {
       tree.appendChild(h('div', { class: 'sb-sec-title' }, '标签'));
       const cloud = h('div', { class: 'tag-cloud' });
       const allActive = nav.kind === 'tags' && (!nav.tags || nav.tags.length === 0);
-      cloud.appendChild(h('span', {
+      cloud.appendChild(h('button', {
+        type: 'button', 'aria-pressed': String(allActive),
         class: 'tag-chip' + (allActive ? ' active' : ''),
         text: '所有标签',
         onclick: () => switchNav({ kind: 'tags', tags: [] }),
       }));
       tags.forEach(([tag, cnt]) => {
         const isSel = nav.kind === 'tags' && (nav.tags || []).includes(tag);
-        const chip = h('span', {
+        const chip = h('button', {
+          type: 'button', 'aria-pressed': String(isSel),
           class: 'tag-chip' + (isSel ? ' active' : ''),
           text: '#' + tag,
           'data-tip': cnt + ' 个备忘录 · 右键管理标签',
@@ -265,6 +316,8 @@ const App = (function () {
   }
 
   function makeFolderNode(folder, depth, activeNotes) {
+    const sealed = Store.isFolderSealed(folder.id);
+    const secured = Store.isFolderProtected(folder.id);
     const children = Store.data.folders.filter(c => c.parentId === folder.id);
     const descIds = new Set(Store.descendantFolderIds(folder.id));
     const cnt = activeNotes.filter(n => descIds.has(n.folderId)).length;
@@ -274,24 +327,15 @@ const App = (function () {
       hasChildren: children.length > 0,
       collapsed: !!folder.collapsed,
       onToggleCollapse: () => { folder.collapsed = !folder.collapsed; Store.save(); renderSidebar(); },
-      iconName: 'folder',
+      iconName: secured ? (sealed ? 'lock' : 'unlock') : 'folder',
       name: folder.name,
-      count: cnt,
-      draggable: !folder.system,
+      count: sealed ? '' : cnt,
+      draggable: !folder.system && !sealed,
       folderId: folder.id,
       onclick: () => switchNav({ kind: 'folder', id: folder.id }),
-      ondropNote: (ids) => {
-        Store.moveNotes(ids, folder.id);
-        UI.toast('已移到“' + folder.name + '”');
-        renderAll(false);
-      },
-      ondropFolder: !folder.system ? (srcFolderId) => {
-        if (Store.moveFolder(srcFolderId, folder.id)) {
-          folder.collapsed = false;
-          renderSidebar();
-        }
-      } : null,
-      onmore: !folder.system ? (btn) => openFolderMenu(folder, btn) : null,
+      ondropNote: ids => moveNotesTo(ids, folder.id),
+      ondropFolder: !folder.system ? srcId => moveFolderTo(srcId, folder.id) : null,
+      onmore: btn => openFolderMenu(folder, btn),
     });
   }
 
@@ -304,21 +348,24 @@ const App = (function () {
       oncontextmenu: o.onmore ? (e) => { e.preventDefault(); o.onmore({ getBoundingClientRect: () => ({ left: e.clientX, right: e.clientX, top: e.clientY, bottom: e.clientY }) }); } : null,
     });
 
-    if (o.hasChildren != null) {
-      const chev = h('span', {
-        class: 'sb-chev' + (o.hasChildren ? '' : ' empty'),
-        html: o.hasChildren ? icon(o.collapsed ? 'chevR' : 'chevD') : '',
-        onclick: o.hasChildren ? (e) => { e.stopPropagation(); o.onToggleCollapse(); } : null,
+    const open = h('button', {
+      type: 'button', class: 'sb-open', 'aria-current': o.active ? 'page' : null,
+    }, h('span', { class: 'sb-ic', html: icon(o.iconName) }), h('span', { class: 'sb-name', text: o.name }),
+      h('span', { class: 'sb-cnt' + (o.onmore ? ' has-more' : ''), text: String(o.count) }));
+    row.appendChild(open);
+    if (o.hasChildren) {
+      const chev = h('button', {
+        type: 'button', class: 'sb-chev',
+        'aria-label': (o.collapsed ? '展开' : '折叠') + o.name, 'aria-expanded': String(!o.collapsed),
+        html: icon(o.collapsed ? 'chevR' : 'chevD'),
+        onclick: e => { e.stopPropagation(); o.onToggleCollapse(); },
       });
       row.appendChild(chev);
     }
-
-    row.appendChild(h('span', { class: 'sb-ic', html: icon(o.iconName) }));
-    row.appendChild(h('span', { class: 'sb-name', text: o.name }));
-    row.appendChild(h('span', { class: 'sb-cnt' + (o.onmore ? ' has-more' : ''), text: String(o.count) }));
     if (o.onmore) {
       const moreBtn = h('button', {
         class: 'sb-more',
+        'aria-label': o.name + '的更多操作',
         html: icon('dots'),
         onclick: (e) => { e.stopPropagation(); o.onmore(moreBtn); },
       });
@@ -330,6 +377,7 @@ const App = (function () {
         dragPayload = { type: 'folder', folderId: o.folderId };
         e.dataTransfer.effectAllowed = 'move';
         e.dataTransfer.setData('text/plain', o.folderId);
+        e.dataTransfer.setData('application/x-memo-item', 'folder');
       });
       row.addEventListener('dragend', () => { dragPayload = null; });
     }
@@ -483,6 +531,10 @@ const App = (function () {
     renderSearchQuickTokens();
 
     box.innerHTML = '';
+    if (nav.kind === 'folder' && Store.isFolderSealed(nav.id)) {
+      $('#list-count').textContent = '已锁定';
+      return list;
+    }
     if (!list.length) {
       box.appendChild(h('div', { style: { padding: '44px 16px', textAlign: 'center', color: 'var(--text-3)', fontSize: '13px' }, text: searchQuery || searchQuickFilter ? '无匹配结果' : '没有备忘录' }));
       return list;
@@ -640,6 +692,7 @@ const App = (function () {
       dragPayload = { type: 'notes', ids };
       e.dataTransfer.effectAllowed = 'move';
       e.dataTransfer.setData('text/plain', ids.join(','));
+      e.dataTransfer.setData('application/x-memo-item', 'notes');
     });
     elItem.addEventListener('dragend', () => { dragPayload = null; });
   }
@@ -681,7 +734,7 @@ const App = (function () {
   function cleanupEmptyActiveNote() {
     if (!activeNoteId) return;
     const prev = Store.getNote(activeNoteId);
-    if (prev && !prev.deletedAt && Store.isNoteEmpty(prev)) {
+    if (prev && !prev.deletedAt && Store.isNoteEmpty(prev) && !Editor.canUndo(prev.id) && !Editor.canRedo(prev.id)) {
       Store.purgeNotes([prev.id]);
       selectedIds.delete(prev.id);
       activeNoteId = null;
@@ -689,6 +742,7 @@ const App = (function () {
   }
 
   async function openEditorForSelection() {
+    const generation = ++editorSelectionGeneration;
     const scroll = $('#note-scroll');
     const lockSc = $('#lockscreen');
     const emptySc = $('#emptystate');
@@ -697,14 +751,29 @@ const App = (function () {
 
     const count = selectedIds.size;
     updateToolbarDisabledState();
+    const sealed = nav.kind === 'folder' && Store.isFolderSealed(nav.id);
+    const note = count === 1 ? Store.getNote(Array.from(selectedIds)[0]) : null;
+    if (sealed || (note && note.locked && !Store.isUnlockedSession())) {
+      Editor.load(null, '', true);
+      scroll.hidden = true; emptySc.hidden = true; multiSc.hidden = true; lockSc.hidden = false;
+      $('.cs-title', lockSc).textContent = sealed ? '此文件夹已锁定' : '此备忘录已锁定';
+      $('#lock-note-title').textContent = sealed ? getNavTitle() : note.title;
+      $('button[type="submit"]', lockSc).textContent = sealed ? '解锁文件夹' : '查看备忘录';
+      $('#lock-pw').value = '';
+      $('#lock-msg').textContent = '';
+      $('#lock-hint-btn').hidden = !Store.getPasswordHint();
+      return;
+    }
 
     if (count === 0) {
+      Editor.load(null, '', true);
       scroll.hidden = true; lockSc.hidden = true; multiSc.hidden = true; emptySc.hidden = false;
-      $('#empty-text').textContent = Store.data.notes.filter(n => !n.deletedAt).length === 0 ? '点击上方编辑按钮新建第一条备忘录' : '未选择备忘录';
+      $('#empty-text').textContent = Store.data.notes.every(n => n.deletedAt) ? '点按笔记列表中的新建按钮，写下第一条备忘录' : '未选择备忘录';
       return;
     }
 
     if (count > 1) {
+      Editor.load(null, '', true);
       scroll.hidden = true; lockSc.hidden = true; emptySc.hidden = true; multiSc.hidden = false;
       $('#multi-text').textContent = '已选择 ' + count + ' 个备忘录';
       $('#multi-move').textContent = nav.kind === 'trash' ? '恢复所选' : '移到…';
@@ -712,19 +781,9 @@ const App = (function () {
       return;
     }
 
-    const note = Store.getNote(Array.from(selectedIds)[0]);
     if (!note) { selectedIds.clear(); return openEditorForSelection(); }
     activeNoteId = note.id;
-
-    // 已锁定且当前会话未解锁 -> 显示密码解锁界面
-    if (note.locked && !Store.isUnlockedSession()) {
-      scroll.hidden = true; emptySc.hidden = true; multiSc.hidden = true; lockSc.hidden = false;
-      $('#lock-note-title').textContent = note.title || '新备忘录';
-      $('#lock-pw').value = '';
-      $('#lock-msg').textContent = '';
-      $('#lock-hint-btn').hidden = !Store.getPasswordHint();
-      return;
-    }
+    if (Editor.currentNoteId !== note.id) Editor.load(null, '', true);
 
     lockSc.hidden = true; emptySc.hidden = true; multiSc.hidden = true; scroll.hidden = false;
     const isTrash = !!note.deletedAt;
@@ -732,6 +791,7 @@ const App = (function () {
     updateDateHeader(note);
 
     const html = await Store.getNoteHtml(note);
+    if (generation !== editorSelectionGeneration || Store.getNote(note.id) !== note) return;
     Editor.load(note, html || '', isTrash);
     updateToolbarDisabledState();
 
@@ -748,13 +808,19 @@ const App = (function () {
     $('#note-date').textContent = prefix + fmtFull(ts);
   }
 
+  function updateHistoryButtons() {
+    const id = selectedIds.size === 1 ? selectedIds.values().next().value : null;
+    $('#btn-undo').disabled = !id || !Editor.canUndo(id);
+    $('#btn-redo').disabled = !id || !Editor.canRedo(id);
+  }
+
   function updateToolbarDisabledState() {
     const single = selectedIds.size === 1 ? Store.getNote(Array.from(selectedIds)[0]) : null;
     const inTrash = nav.kind === 'trash' || !!(single && single.deletedAt);
     const lockedScreen = !!(single && single.locked && !Store.isUnlockedSession());
     const canEdit = !!(single && !inTrash && !lockedScreen);
+    updateHistoryButtons();
 
-    $('#btn-compose').disabled = nav.kind === 'trash';
     $('#btn-delete').disabled = selectedIds.size === 0;
     $('#btn-format').disabled = !canEdit;
     $('#btn-checklist').disabled = !canEdit;
@@ -776,9 +842,19 @@ const App = (function () {
   }
 
   function renderAll(autoSelectFirst) {
+    if (nav.kind === 'folder') {
+      if (!Store.getFolder(nav.id)) nav = folderBeforeLock && Store.getFolder(folderBeforeLock) ? { kind: 'folder', id: folderBeforeLock } : { kind: 'all' };
+      let folder = Store.getFolder(nav.id);
+      folderBeforeLock = null;
+      while (folder) {
+        if (folder.protected) folderBeforeLock = folder.id;
+        folder = Store.getFolder(folder.parentId);
+      }
+    }
     renderSidebar();
     if (nav.kind === 'attachments') {
-      $('#editor').innerHTML = '';
+      ++editorSelectionGeneration;
+      Editor.load(null, '', true);
       renderAttachmentsBrowser();
       return;
     }
@@ -795,14 +871,19 @@ const App = (function () {
       lastClickedId = list[0].id;
       renderNoteSelectionClasses();
     }
-    openEditorForSelection();
+    return openEditorForSelection();
   }
 
   /* ---------------- 编辑器实时回调（局部刷新避免重绘闪烁） ---------------- */
   async function onEditorChange(note, html) {
     const oldTags = (note.tags || []).join(',');
     const oldAttLen = (note.attachments || []).length;
-    await Store.updateNoteHtml(note, html, true);
+    try {
+      await Store.updateNoteHtml(note, html, true);
+    } catch (e) {
+      UI.toast('无法保存笔记修改：' + e.message);
+      return;
+    }
     updateDateHeader(note);
 
     // 局部更新当前列表项文字与排序位置
@@ -823,24 +904,28 @@ const App = (function () {
   }
 
   /* ---------------- 新建、删除、移动、链接打开 ---------------- */
-  function handleNewNote() {
-    if (nav.kind === 'trash') nav = { kind: 'all' };
-    // 如果当前正打开着一篇空白备忘录，直接聚焦即可
-    if (activeNoteId) {
-      const cur = Store.getNote(activeNoteId);
-      if (cur && Store.isNoteEmpty(cur)) {
-        if (Store.settings.viewMode === 'gallery') { galleryEditing = true; updateViewModeClasses(); }
-        Editor.focusEnd();
-        return;
-      }
+  async function handleNewNote() {
+    const targetFolder = nav.kind === 'folder' ? nav.id : 'notes';
+    if (Store.isFolderSealed(targetFolder) && !(await ensureUnlockedSession())) return;
+    if (nav.kind === 'trash' || nav.kind === 'attachments') {
+      nav = { kind: 'all' };
+      updateViewModeClasses();
     }
     searchQuery = '';
     searchQuickFilter = null;
     $('#search').value = '';
     $('#search-clear').hidden = true;
-
-    let targetFolder = 'notes';
-    if (nav.kind === 'folder') targetFolder = nav.id;
+    // 如果当前正打开着一篇空白备忘录，直接聚焦即可
+    if (activeNoteId) {
+      const cur = Store.getNote(activeNoteId);
+      if (cur && !cur.deletedAt && cur.folderId === targetFolder && Store.isNoteEmpty(cur)) {
+        if (Store.settings.viewMode === 'gallery') { galleryEditing = true; updateViewModeClasses(); }
+        selectedIds = new Set([cur.id]);
+        await renderAll(false);
+        Editor.focusEnd();
+        return;
+      }
+    }
     let initHtml = null;
     if (nav.kind === 'tags' && nav.tags && nav.tags.length) {
       const tag = Store.settings.newNoteStart || 'h1';
@@ -913,12 +998,36 @@ const App = (function () {
       icon: 'folder',
       label: f.name,
       checked: ids.length === 1 && Store.getNote(ids[0]) && Store.getNote(ids[0]).folderId === f.id,
-      action: () => {
-        Store.moveNotes(ids, f.id);
-        UI.toast('已移到“' + f.name + '”');
-        renderAll(true);
-      },
+      action: () => moveNotesTo(ids, f.id),
     }));
+  }
+
+  async function moveNotesTo(ids, targetId) {
+    if (Store.isFolderSealed(targetId) && !(await ensureUnlockedSession())) return;
+    if (!Store.isFolderProtected(targetId) && ids.some(id => {
+      const n = Store.getNote(id);
+      return n && Store.isFolderProtected(n.folderId);
+    }) && !(await UI.confirm('移出加密文件夹？', '移出的笔记将按目标文件夹的保护方式保存。', '移出'))) return;
+    if (Store.moveNotes(ids, targetId)) renderAll(true);
+  }
+
+  async function moveFolderTo(id, parentId) {
+    if (parentId && Store.isFolderSealed(parentId) && !(await ensureUnlockedSession())) return;
+    const folder = Store.getFolder(id);
+    if (!folder) return;
+    if (Store.isFolderProtected(id) && !folder.protected && !Store.isFolderProtected(parentId) &&
+        !(await UI.confirm('移出加密文件夹？', '此文件夹将不再继承上级的加密保护。', '移出'))) return;
+    if (Store.moveFolder(id, parentId)) {
+      const parent = Store.getFolder(parentId);
+      if (parent) parent.collapsed = false;
+      renderAll(true);
+    }
+  }
+
+  function recoverToOriginal(ids) {
+    Store.recoverNotes(ids);
+    renderAll(true);
+    UI.toast('笔记已恢复');
   }
 
   function onNoteContextMenu(e, note, visibleList) {
@@ -931,7 +1040,7 @@ const App = (function () {
     const ids = Array.from(selectedIds);
     if (nav.kind === 'trash') {
       UI.menu([
-        { label: '恢复到“备忘录”', icon: 'recover', action: () => { Store.recoverNotes(ids, 'notes'); renderAll(true); UI.toast('已恢复'); } },
+        { label: '恢复到原文件夹', icon: 'recover', action: () => recoverToOriginal(ids) },
         { label: '恢复到文件夹…', icon: 'move', submenu: moveSubmenuItems(ids) },
         { sep: true },
         { label: '永久删除…', icon: 'trash', danger: true, action: () => deleteNotesWithConfirm(ids) },
@@ -986,7 +1095,7 @@ const App = (function () {
     const res = await UI.modal({
       icon: 'lock',
       title: '创建备忘录密码',
-      message: '锁定后的备忘录采用 AES-256 加密保存。列表仅显示标题，请务必牢记密码。',
+      message: '这个密码用于解锁加密文件夹和单篇备忘录。请妥善保管，忘记密码后无法恢复加密内容。',
       body,
       buttons: [
         { label: '取消', value: null },
@@ -1017,8 +1126,11 @@ const App = (function () {
       buttons: [{ label: '取消', value: null }, { label: '解锁', primary: true, value: () => pw.value }],
     });
     if (!res) return false;
-    const ok = await Store.unlockWithPassword(res);
+    let ok;
+    try { ok = await Store.unlockWithPassword(res); }
+    catch (e) { UI.toast(e.message); return false; }
     if (!ok) { UI.toast('密码不正确'); return false; }
+    renderAll(false);
     return true;
   }
 
@@ -1047,20 +1159,49 @@ const App = (function () {
       if (!Store.isUnlockedSession()) {
         items.push({ label: '输入密码查看…', icon: 'unlock', action: () => $('#lock-pw').focus() });
       } else {
-        items.push({ label: '立即关闭所有锁定备忘录', icon: 'lock', action: () => { Store.lockSessionNow(); renderAll(false); UI.toast('已全部重新上锁'); } });
+        items.push({ label: '立即锁定', icon: 'lock', action: lockWorkspace });
         items.push({ label: '移除此备忘录的锁', icon: 'unlock', action: () => toggleNoteLock(note) });
       }
     }
     if (Store.hasPassword() && Store.isUnlockedSession() && !note.locked) {
       items.push({ sep: true });
-      items.push({ label: '立即关闭所有锁定备忘录', icon: 'lock', action: () => { Store.lockSessionNow(); renderAll(false); UI.toast('已全部重新上锁'); } });
+      items.push({ label: '立即锁定', icon: 'lock', action: lockWorkspace });
     }
     UI.menuFor(btn, items, { alignRight: true });
   }
 
+  async function lockWorkspace() {
+    try {
+      await Editor.finishTransfers();
+      await Store.lockSessionNow();
+      onSessionLocked();
+    } catch (e) { UI.toast('锁定未完成：' + e.message); }
+  }
+
   function onSessionLocked() {
+    ++editorSelectionGeneration;
+    Editor.clearHistory();
+    UI.closeMenus(0);
+    $$('#modal-layer .modal').reverse().forEach(box => { if (box._finish) box._finish(null); });
+    Editor.load(null, '', true);
+    $('#notelist').replaceChildren();
+    $('#list-title').textContent = '';
+    $('#list-count').textContent = '';
+    $('#lock-note-title').textContent = '';
+    $('#note-date').textContent = '';
+    $('#att-body').replaceChildren();
+    $('#att-search').value = attQuery = '';
+    $('#find-input').value = '';
+    $('#replace-input').value = '';
+    $('#search').value = searchQuery = '';
+    $('#search-clear').hidden = true;
+    if (nav.kind === 'tags') nav = { kind: 'all' };
+    activeNoteId = null;
+    selectedIds.clear();
+    galleryEditing = false;
     renderAll(false);
-    UI.toast('闲置超时，加密备忘录已自动上锁');
+    updateViewModeClasses();
+    UI.toast('加密内容已锁定');
   }
 
   /* ---------------- 导出、导入与共享菜单（iOS 26 Markdown） ---------------- */
@@ -1221,9 +1362,11 @@ const App = (function () {
   }
 
   async function importApple(mode) {
-    const items = await Bridge.call('importAppleNotes', { mode: mode || 'files' });
-    if (!items || !items.length) return;
     const targetFolder = nav.kind === 'folder' ? nav.id : 'notes';
+    if (Store.isFolderSealed(targetFolder) && !(await ensureUnlockedSession())) return;
+    const items = await Bridge.call('importAppleNotes', { mode: mode || 'files', privateMedia: Store.isFolderProtected(targetFolder) });
+    if (!items || !items.length) return;
+    if (!Store.getFolder(targetFolder) || Store.isFolderSealed(targetFolder)) { UI.toast('文件夹已锁定或已移除，请重新导入。'); return; }
     const created = Store.importParsedNotes(items, targetFolder);
     if (created.length) {
       if (nav.kind === 'attachments' || nav.kind === 'trash') nav = { kind: 'all' };
@@ -1308,7 +1451,7 @@ const App = (function () {
     if (!note) return;
     if (note.deletedAt) {
       UI.menuFor(btn, [
-        { label: '恢复此备忘录', icon: 'recover', action: () => { Store.recoverNotes([note.id], 'notes'); renderAll(true); UI.toast('已恢复'); } },
+        { label: '恢复此备忘录', icon: 'recover', action: () => recoverToOriginal([note.id]) },
         { label: '永久删除…', icon: 'trash', danger: true, action: () => deleteNotesWithConfirm([note.id]) },
       ], { alignRight: true });
       return;
@@ -1409,25 +1552,50 @@ const App = (function () {
   }
 
   function openFolderMenu(folder, btn) {
+    const sealed = Store.isFolderSealed(folder.id);
+    const protectedHere = !!folder.protected;
+    const inherited = !protectedHere && Store.isFolderProtected(folder.id);
+    const encrypt = async () => {
+      try {
+        if (!(await ensureUnlockedSession())) return;
+        await Editor.finishTransfers();
+        if (protectedHere) {
+          if (!(await UI.confirm('移除文件夹加密？', '此文件夹中仅由它保护的内容将以明文保存。独立设置的密码锁仍然有效。', '移除加密'))) return;
+          await Store.unprotectFolder(folder.id);
+          renderAll(false);
+          UI.toast('已移除文件夹加密');
+        } else {
+          await Store.protectFolder(folder.id);
+          nav = { kind: 'folder', id: folder.id };
+          await lockWorkspace();
+        }
+      } catch (e) { UI.toast('文件夹操作未完成：' + e.message); }
+    };
     UI.menuFor(btn, [
-      { label: '新建子文件夹…', icon: 'folderPlus', action: () => createFolderPrompt(folder.id) },
-      {
+      sealed ? { label: '解锁文件夹…', icon: 'unlock', action: async () => {
+        if (await ensureUnlockedSession()) switchNav({ kind: 'folder', id: folder.id });
+      } } : null,
+      !sealed && Store.isFolderProtected(folder.id) ? { label: '立即锁定', icon: 'lock', action: lockWorkspace } : null,
+      { label: protectedHere ? '移除文件夹加密…' : inherited ? '已继承上级文件夹加密' : '加密文件夹…',
+        icon: protectedHere ? 'unlock' : 'lock', disabled: inherited, action: encrypt },
+      !sealed ? { sep: true } : null,
+      !sealed ? { label: '新建子文件夹…', icon: 'folderPlus', action: () => createFolderPrompt(folder.id) } : null,
+      !folder.system && !sealed ? {
         label: '重命名文件夹…', icon: 'rename', action: async () => {
           const name = await UI.prompt('重命名文件夹', '', folder.name, '存储');
           if (name) { folder.name = name; Store.save(); renderAll(false); }
         },
-      },
-      folder.parentId ? { label: '移至顶层文件夹', icon: 'move', action: () => { Store.moveFolder(folder.id, null); renderSidebar(); } } : null,
-      { sep: true },
-      {
+      } : null,
+      folder.parentId && !sealed ? { label: '移至顶层文件夹', icon: 'move', action: () => moveFolderTo(folder.id, null) } : null,
+      !folder.system && !sealed ? {
         label: '删除文件夹…', icon: 'trash', danger: true, action: async () => {
           const ok = await UI.confirm('删除“' + folder.name + '”？', '文件夹中的备忘录将被移入“最近删除”（30 天内可恢复）。', '删除', true);
           if (!ok) return;
-          Store.deleteFolder(folder.id);
+          if (!Store.deleteFolder(folder.id)) { UI.toast('请先移除此目录中单独设置的文件夹加密，再删除。'); return; }
           if (nav.kind === 'folder' && nav.id === folder.id) nav = { kind: 'all' };
           renderAll(true);
         },
-      },
+      } : null,
     ]);
   }
 
@@ -1578,6 +1746,7 @@ const App = (function () {
 
   /* ---------------- 设置对话框（对标 iOS 设置 > 备忘录） ---------------- */
   async function openSettingsModal() {
+    if ($('.settings-sheet:not([inert])')) return;
     const s = Store.settings;
     const mkSel = (opts, cur) => {
       const sel = h('select');
@@ -1586,14 +1755,25 @@ const App = (function () {
       return sel;
     };
 
-    const themeSel = mkSel([['system', '跟随系统'], ['light', '浅色'], ['dark', '深色']], s.theme);
+    const themeChoices = h('fieldset', { class: 'theme-choices' }, h('legend', { text: '外观模式' }));
+    for (const [value, name] of [['light', '浅色'], ['dark', '深色'], ['system', '跟随系统']]) {
+      const input = h('input', { type: 'radio', name: 'settings-theme', value });
+      input.checked = value === (s.theme || 'system');
+      input.onchange = () => {
+        const dark = value === 'dark' || (value === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+      };
+      const sample = h('span', { class: 'theme-sample sample-' + value, 'aria-hidden': 'true' },
+        h('span', { class: 'sample-sidebar' }), h('span', { class: 'sample-list' }), h('span', { class: 'sample-page' }));
+      themeChoices.appendChild(h('label', { class: 'theme-choice' }, input, sample, h('span', { text: name })));
+    }
     const sortSel = mkSel([['edited', '编辑日期'], ['created', '创建日期'], ['title', '标题']], s.sortBy);
     const startSel = mkSel([['h1', '标题'], ['h2', '小标题'], ['h3', '副标题'], ['div', '正文']], s.newNoteStart);
-    const groupSel = mkSel([['true', '开启（按日期分组）'], ['false', '关闭']], String(!!s.groupByDate));
-    const checkSortSel = mkSel([['true', '自动移到底部'], ['false', '手动']], String(!!s.autoSortChecklist));
+    const groupSel = h('input', { type: 'checkbox', role: 'switch', class: 'settings-switch', checked: !!s.groupByDate });
+    const checkSortSel = h('input', { type: 'checkbox', role: 'switch', class: 'settings-switch', checked: !!s.autoSortChecklist });
     const paperSel = mkSel(PAPER_OPTIONS.map(p => [p.id, p.label]), s.defaultPaper || 'none');
     const mathSel = mkSel([['suggest', '显示填入建议 (Tab)'], ['insert', '输入 = 后自动插入'], ['off', '关闭']], s.mathMode || 'suggest');
-    const traySel = mkSel([['true', '最小化到系统托盘（推荐）'], ['false', '直接退出程序']], String(s.closeToTray !== false));
+    const traySel = mkSel([['true', '最小化到系统托盘'], ['false', '退出应用']], String(s.closeToTray !== false));
     const hkSel = mkSel([
       ['ctrl+alt+n', 'Ctrl + Alt + N（默认）'],
       ['win+alt+n', 'Win + Alt + N'],
@@ -1605,11 +1785,11 @@ const App = (function () {
 
     const pwBtn = h('button', {
       class: 'pill-btn',
-      text: Store.hasPassword() ? '更改备忘录密码…' : '设置备忘录密码…',
+      text: Store.hasPassword() ? '更改密码…' : '设置密码…',
       onclick: async () => {
         if (!Store.hasPassword()) {
           await promptCreatePassword();
-          pwBtn.textContent = Store.hasPassword() ? '更改备忘录密码…' : '设置备忘录密码…';
+          pwBtn.textContent = Store.hasPassword() ? '更改密码…' : '设置密码…';
         } else {
           await openChangePasswordModal();
         }
@@ -1617,8 +1797,8 @@ const App = (function () {
     });
 
     const pathLabel = h('div', {
-      style: { fontSize: '11.5px', color: 'var(--text-3)', wordBreak: 'break-all', marginTop: '-4px' },
-      text: '当前数据路径：' + (Store.dataPath || '本机目录'),
+      class: 'settings-detail settings-path',
+      text: Store.dataPath || '本机目录',
     });
     const folderBtn = h('button', {
       class: 'pill-btn', text: '打开文件夹',
@@ -1627,63 +1807,171 @@ const App = (function () {
     const changeFolderBtn = h('button', {
       class: 'pill-btn', text: '更改位置…',
       onclick: async () => {
-        await Store.flush();
-        const r = await Bridge.call('changeDataFolder');
-        if (r && r.changed && r.dataPath) {
-          Store.setDataPath(r.dataPath);
-          pathLabel.textContent = '当前数据路径：' + r.dataPath;
-          UI.toast('数据存储路径已迁移并生效');
+        changeFolderBtn.disabled = true;
+        try {
+          await Editor.finishTransfers();
+          await Store.flushForUpdate();
+          const r = await Bridge.call('changeDataFolder');
+          if (r && r.changed && r.dataPath) {
+            Store.setDataPath(r.dataPath);
+            pathLabel.textContent = r.dataPath;
+            UI.toast('数据存储路径已迁移并生效');
+          }
+        } catch (e) {
+          UI.toast('更改存储位置失败：' + e.message);
+        } finally {
+          changeFolderBtn.disabled = false;
         }
       },
     });
 
-    const body = h('div', { class: 'form-grid' },
-      h('div', { class: 'form-sec' }, '外观与查看'),
-      h('div', { class: 'form-row' }, h('label', { text: '外观主题' }), themeSel),
-      h('div', { class: 'form-row' }, h('label', { text: '默认排序方式' }), sortSel),
-      h('div', { class: 'form-row' }, h('label', { text: '按日期分组显示' }), groupSel),
+    const updateBtn = h('button', { class: 'pill-btn', type: 'button' });
+    const updateStatus = h('div', { role: 'status', class: 'settings-detail' });
+    let handingOff = false;
+    const refreshUpdate = () => {
+      updateBtn.disabled = softwareUpdate.busy || !Bridge.isWV2;
+      updateBtn.textContent = softwareUpdate.downloaded ? '保存并重启更新' :
+        softwareUpdate.version ? '下载 v' + softwareUpdate.version : '检查更新';
+      updateStatus.textContent = Bridge.isWV2 ? softwareUpdate.status : '请在 Windows 桌面版中检查更新。';
+      updateStatus.hidden = !updateStatus.textContent;
+    };
+    softwareUpdate.refresh = refreshUpdate;
+    refreshUpdate();
+    updateBtn.onclick = async () => {
+      if (softwareUpdate.busy || !Bridge.isWV2) return;
+      softwareUpdate.busy = true;
+      const step = softwareUpdate.downloaded ? 'install' : softwareUpdate.version ? 'download' : 'check';
+      const messages = { check: '正在检查 GitHub 上的最新版本…', download: '正在下载安装包并校验…', install: '正在保存笔记和设置…' };
+      softwareUpdate.status = messages[step];
+      refreshUpdate();
+      let started = false;
+      try {
+        if (step === 'check') {
+          const release = await Bridge.call('checkUpdate');
+          softwareUpdate.version = release.available ? release.version : '';
+          softwareUpdate.status = release.available ? '发现新版本 v' + release.version + '。' : '当前已是最新版本。';
+        } else if (step === 'download') {
+          await Bridge.call('downloadUpdate');
+          softwareUpdate.downloaded = true;
+          softwareUpdate.status = 'v' + softwareUpdate.version + ' 已就绪。重启后将继续使用当前笔记目录。';
+        } else {
+          handingOff = true;
+          $('#app').inert = true;
+          body.inert = true;
+          applySettings();
+          const savedSequence = quickNoteSequence;
+          await Editor.finishTransfers();
+          await Store.flushForUpdate();
+          softwareUpdate.status = '已保存，正在启动更新…';
+          refreshUpdate();
+          const result = await Bridge.call('installUpdate', { quickNoteSequence: savedSequence });
+          if (result && result.downloadRequired) {
+            softwareUpdate.downloaded = false;
+            softwareUpdate.status = '安装包已失效，请重新下载。';
+          } else {
+            started = true;
+          }
+        }
+      } catch (e) {
+        softwareUpdate.status = '更新未完成：' + e.message;
+      } finally {
+        if (handingOff) $('#app').inert = started;
+        handingOff = started;
+        body.inert = started;
+        softwareUpdate.busy = started;
+        if (softwareUpdate.refresh) softwareUpdate.refresh();
+      }
+    };
 
-      h('div', { class: 'form-sec' }, '编写与智能辅助'),
-      h('div', { class: 'form-row' }, h('label', { text: '新备忘录开始样式' }), startSel),
-      h('div', { class: 'form-row' }, h('label', { text: '排序已勾选的清单项' }), checkSortSel),
-      h('div', { class: 'form-row' }, h('label', { text: '默认横线与网格' }), paperSel),
-      h('div', { class: 'form-row' }, h('label', { text: '数学备忘录结果' }), mathSel),
-
-      h('div', { class: 'form-sec' }, '快速备忘录与系统托盘'),
-      h('div', { class: 'form-row' }, h('label', { text: '点击窗口关闭按钮时' }), traySel),
-      h('div', { class: 'form-row' }, h('label', { text: '呼出快速备忘录快捷键' }), hkSel),
-
-      h('div', { class: 'form-sec' }, '隐私锁定与本地存储'),
-      h('div', { class: 'form-row' }, h('label', { text: '备忘录密码 (AES-256)' }), pwBtn),
-      h('div', { class: 'form-row' }, h('label', { text: '自动重新上锁' }), lockTimeSel),
-      h('div', { class: 'form-row' }, h('label', { text: '数据存储目录' }), h('div', { style: { display: 'flex', gap: '6px' } }, folderBtn, changeFolderBtn)),
-      pathLabel,
-      h('div', { style: { fontSize: '11.5px', color: 'var(--text-3)', textAlign: 'right', marginTop: '2px' }, text: '当前版本：v' + Store.appVersion })
-    );
+    function row(label, control) {
+      if (control.matches('select, input')) {
+        control.id = uid();
+        return h('div', { class: 'settings-row' }, h('label', { for: control.id, text: label }), control);
+      }
+      return h('div', { class: 'settings-row' }, h('span', { text: label }), control);
+    }
+    function group(title, ...rows) {
+      return h('section', { class: 'settings-group' }, h('h3', { text: title }), h('div', { class: 'settings-rows' }, rows));
+    }
+    const categories = [
+      ['appearance', '外观', 'sidebar', [themeChoices, group('笔记列表', row('排序方式', sortSel), row('按日期分组', groupSel))]],
+      ['editor', '编辑', 'compose', [
+        group('新建笔记', row('起始段落样式', startSel), row('信纸背景', paperSel)),
+        group('编辑工具', row('已勾选项目移到底部', checkSortSel), row('数学计算结果', mathSel)),
+      ]],
+      ['quick', '快速备忘录', 'bolt', [group('窗口与快捷键', row('关闭窗口时', traySel), row('呼出快速备忘录', hkSel))]],
+      ['privacy', '隐私与存储', 'lock', [
+        group('密码保护', row('备忘录与文件夹密码', pwBtn), row('自动上锁', lockTimeSel)),
+        group('数据目录', pathLabel, h('div', { class: 'settings-actions' }, folderBtn, changeFolderBtn)),
+      ]],
+      ['updates', '软件更新', 'download', [group('Memo for Windows', row(Store.appVersion ? '当前版本 v' + Store.appVersion : '浏览器预览', updateBtn), updateStatus)]],
+    ];
+    const tabs = h('div', { class: 'settings-tabs', role: 'tablist', 'aria-label': '设置类别', 'aria-orientation': 'vertical' });
+    const narrowSettings = window.matchMedia('(max-width: 600px)');
+    const syncOrientation = () => tabs.setAttribute('aria-orientation', narrowSettings.matches ? 'horizontal' : 'vertical');
+    syncOrientation();
+    narrowSettings.addEventListener('change', syncOrientation);
+    const content = h('div', { class: 'settings-content' });
+    const body = h('div', { class: 'settings-layout' },
+      h('div', { class: 'settings-aside' }, h('h1', { text: '设置' }), tabs), content);
+    function showTab(index) {
+      Array.from(tabs.children).forEach((tab, i) => {
+        tab.setAttribute('aria-selected', String(i === index));
+        tab.tabIndex = i === index ? 0 : -1;
+        content.children[i].hidden = i !== index;
+      });
+      content.scrollTop = 0;
+    }
+    categories.forEach(([id, name, symbol, groups], index) => {
+      const tabId = 'settings-tab-' + id, panelId = 'settings-panel-' + id;
+      const tab = h('button', { id: tabId, type: 'button', role: 'tab', 'aria-controls': panelId, onclick: () => showTab(index) },
+        h('span', { class: 'settings-symbol symbol-' + id, html: icon(symbol) }), h('span', { text: name }));
+      tabs.appendChild(tab);
+      content.appendChild(h('section', { id: panelId, role: 'tabpanel', 'aria-labelledby': tabId, class: 'settings-panel' }, h('h2', { text: name }), groups));
+    });
+    showTab(0);
+    tabs.onkeydown = e => {
+      const from = Array.from(tabs.children).indexOf(e.target);
+      if (from < 0) return;
+      const last = categories.length - 1;
+      const next = { ArrowUp: (from + last) % categories.length, ArrowDown: (from + 1) % categories.length,
+        ArrowLeft: (from + last) % categories.length, ArrowRight: (from + 1) % categories.length, Home: 0, End: last }[e.key];
+      if (next == null) return;
+      e.preventDefault();
+      showTab(next);
+      tabs.children[next].focus();
+    };
 
     const saved = await UI.modal({
-      wide: true,
-      title: '备忘录设置',
+      cls: 'settings-sheet',
+      ariaLabel: '备忘录设置',
+      initialFocus: tabs.firstElementChild,
       body,
-      buttons: [{ label: '取消', value: false }, { label: '存储', primary: true, value: true }],
+      canClose: () => !handingOff,
+      buttons: [{ label: '取消', value: false }, { label: '保存', primary: true, value: true }],
     });
-    if (!saved) return;
-
-    s.theme = themeSel.value;
-    s.sortBy = sortSel.value;
-    s.newNoteStart = startSel.value;
-    s.groupByDate = groupSel.value === 'true';
-    s.autoSortChecklist = checkSortSel.value === 'true';
-    s.defaultPaper = paperSel.value;
-    s.mathMode = mathSel.value;
-    s.closeToTray = traySel.value === 'true';
-    s.quickNoteHotkey = hkSel.value;
-    s.autoLockMinutes = Number(lockTimeSel.value) || 0;
+    narrowSettings.removeEventListener('change', syncOrientation);
+    if (softwareUpdate.refresh === refreshUpdate) softwareUpdate.refresh = null;
+    if (!saved) { applyTheme(); return; }
+    applySettings();
     Store.save();
-    syncTraySettings();
-    applyTheme();
     renderAll(false);
     UI.toast('设置已保存');
+
+    function applySettings() {
+      s.theme = $('input:checked', themeChoices).value;
+      s.sortBy = sortSel.value;
+      s.newNoteStart = startSel.value;
+      s.groupByDate = groupSel.checked;
+      s.autoSortChecklist = checkSortSel.checked;
+      s.defaultPaper = paperSel.value;
+      s.mathMode = mathSel.value;
+      s.closeToTray = traySel.value === 'true';
+      s.quickNoteHotkey = hkSel.value;
+      s.autoLockMinutes = Number(lockTimeSel.value) || 0;
+      syncTraySettings();
+      applyTheme();
+    }
   }
 
   async function openChangePasswordModal() {
@@ -1812,6 +2100,12 @@ const App = (function () {
       renderAll(false);
     };
     $('#btn-compose').onclick = () => handleNewNote();
+    $('#editor').addEventListener('memo-history-change', updateHistoryButtons);
+    for (const command of ['undo', 'redo']) {
+      const button = $('#btn-' + command);
+      button.addEventListener('mousedown', e => e.preventDefault());
+      button.onclick = () => Editor[command]();
+    }
     $('#btn-format').onclick = (e) => Editor.openFormatPopover(e.currentTarget);
     $('#btn-checklist').onclick = () => Editor.toggleList('checklist');
     $('#btn-table').onclick = () => Editor.insertTable(2, 2);
@@ -1829,9 +2123,7 @@ const App = (function () {
     };
     $('#btn-recover').onclick = () => {
       if (!activeNoteId) return;
-      Store.recoverNotes([activeNoteId], 'notes');
-      UI.toast('已恢复到“备忘录”');
-      renderAll(true);
+      recoverToOriginal([activeNoteId]);
     };
 
     // 锁定界面表单解锁
@@ -1839,14 +2131,17 @@ const App = (function () {
       e.preventDefault();
       const pw = $('#lock-pw').value;
       if (!pw) return;
-      const ok = await Store.unlockWithPassword(pw);
+      let ok;
+      try { ok = await Store.unlockWithPassword(pw); }
+      catch (err) { $('#lock-msg').textContent = err.message; return; }
       if (!ok) {
         $('#lock-msg').textContent = '密码不正确，请重试';
         $('#lock-pw').select();
         return;
       }
       $('#lock-pw').value = '';
-      renderAll(false);
+      updateViewModeClasses();
+      renderAll(true);
     });
     $('#lock-hint-btn').onclick = () => {
       $('#lock-msg').style.color = 'var(--text-2)';
@@ -1857,9 +2152,7 @@ const App = (function () {
     $('#multi-move').onclick = (e) => {
       const ids = Array.from(selectedIds);
       if (nav.kind === 'trash') {
-        Store.recoverNotes(ids, 'notes');
-        UI.toast('已恢复 ' + ids.length + ' 个备忘录');
-        renderAll(true);
+        recoverToOriginal(ids);
       } else {
         UI.menuFor(e.currentTarget, moveSubmenuItems(ids));
       }

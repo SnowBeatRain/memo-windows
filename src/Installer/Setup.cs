@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -7,12 +9,13 @@ using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: AssemblyTitle("备忘录 安装程序")]
-[assembly: AssemblyDescription("备忘录 一键安装程序")]
+[assembly: AssemblyDescription("备忘录 一键安装程序 (MemoUpdate/1)")]
 [assembly: AssemblyProduct("备忘录")]
 
 namespace MemoInstaller
@@ -35,6 +38,19 @@ namespace MemoInstaller
             Application.SetCompatibleTextRenderingDefault(false);
 
             InstallOptions opts = ParseArgs(args);
+            if (opts.Update)
+            {
+                try
+                {
+                    InstallEngine.RunUpdate(opts);
+                    return 0;
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(ex.Message, "备忘录更新", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return 1;
+                }
+            }
             if (opts.Silent)
             {
                 try
@@ -67,9 +83,13 @@ namespace MemoInstaller
                 defaultData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), AppTitle + "数据");
             }
 
+            bool filesOnly = args != null && Array.Exists(args, a => string.Equals(a, "/UPDATEFILES", StringComparison.OrdinalIgnoreCase));
+            bool update = filesOnly || (args != null && Array.Exists(args, a => string.Equals(a, "/UPDATE", StringComparison.OrdinalIgnoreCase)));
             InstallOptions o = new InstallOptions
             {
-                InstallDir = defaultInstall,
+                Update = update,
+                UpdateFilesOnly = filesOnly,
+                InstallDir = update ? null : defaultInstall,
                 DataDir = defaultData,
                 DesktopShortcut = true,
                 StartMenuShortcut = true,
@@ -82,6 +102,7 @@ namespace MemoInstaller
                 foreach (string a in args)
                 {
                     if (string.Equals(a, "/S", StringComparison.OrdinalIgnoreCase)) o.Silent = true;
+                    else if (a.StartsWith("/WAITPID=", StringComparison.OrdinalIgnoreCase)) int.TryParse(a.Substring(9), out o.WaitPid);
                     else if (string.Equals(a, "/NOLAUNCH", StringComparison.OrdinalIgnoreCase)) o.LaunchAfter = false;
                     else if (string.Equals(a, "/NODESKTOP", StringComparison.OrdinalIgnoreCase)) o.DesktopShortcut = false;
                     else if (string.Equals(a, "/NOSTARTMENU", StringComparison.OrdinalIgnoreCase)) o.StartMenuShortcut = false;
@@ -114,6 +135,9 @@ namespace MemoInstaller
         public bool StartMenuShortcut;
         public bool LaunchAfter;
         public bool Silent;
+        public bool Update;
+        public bool UpdateFilesOnly;
+        public int WaitPid;
     }
 
     static class InstallEngine
@@ -165,6 +189,178 @@ namespace MemoInstaller
         public static string NormalizePath(string p)
         {
             return Path.GetFullPath(p.Trim()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        }
+
+        public static void RunUpdate(InstallOptions opts)
+        {
+            if ((!opts.UpdateFilesOnly && opts.WaitPid <= 0) || string.IsNullOrWhiteSpace(opts.InstallDir) || !Path.IsPathRooted(opts.InstallDir))
+                throw new InvalidOperationException("缺少更新所需的进程编号或程序目录。请从备忘录设置中重新检查更新。");
+            string installDir = Path.GetFullPath(opts.InstallDir);
+            string targetExe = Path.Combine(installDir, Program.AppTitle + ".exe");
+            if (!File.Exists(targetExe)) throw new FileNotFoundException("在指定目录中找不到要更新的备忘录程序。", targetExe);
+            if (opts.UpdateFilesOnly)
+            {
+                ReplaceProgramFiles(installDir);
+                return;
+            }
+
+            Process host = null;
+            try { host = Process.GetProcessById(opts.WaitPid); } catch (ArgumentException) { }
+            if (host != null)
+            {
+                using (host)
+                {
+                    if (!host.WaitForExit(30000)) throw new IOException("备忘录尚未退出。请回到应用后重试更新。");
+                }
+            }
+
+            // 与主程序共用单实例锁，避免替换进行到一半时再次打开应用。
+            bool ownsMutex;
+            bool canceled = false;
+            using (Mutex mutex = new Mutex(true, @"Local\KeleMemoApp_SingleInstance", out ownsMutex))
+            {
+                if (!ownsMutex) throw new IOException("另一个备忘录实例已打开。请关闭后重试更新。");
+                try { ReplaceProgramFiles(installDir); }
+                catch (UnauthorizedAccessException)
+                {
+                    string workerArgs = "/UPDATEFILES \"/INSTALLDIR=" + Path.Combine(installDir, ".") + "\"";
+                    ProcessStartInfo start = new ProcessStartInfo(Application.ExecutablePath, workerArgs)
+                    {
+                        UseShellExecute = true,
+                        Verb = "runas"
+                    };
+                    try
+                    {
+                        using (Process worker = Process.Start(start))
+                        {
+                            worker.WaitForExit();
+                            if (worker.ExitCode != 0) throw new IOException("管理员更新未完成。");
+                        }
+                    }
+                    catch (Win32Exception ex)
+                    {
+                        if (ex.NativeErrorCode != 1223) throw;
+                        canceled = true;
+                    }
+                }
+                if (!canceled)
+                {
+                    UpdateRegisteredVersion(Program.RegAppKey, "InstallDir", "Version", installDir);
+                    UpdateRegisteredVersion(Program.RegUninstallKey, "InstallLocation", "DisplayVersion", installDir);
+                }
+            }
+            if (canceled) MessageBox.Show("更新已取消，当前版本仍可使用。", "备忘录更新", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            if (opts.LaunchAfter)
+            {
+                try { Process.Start(new ProcessStartInfo(targetExe) { WorkingDirectory = installDir, UseShellExecute = true }); }
+                catch (Exception ex) { throw new IOException("请手动打开备忘录。\r\n" + ex.Message, ex); }
+            }
+        }
+
+        static void UpdateRegisteredVersion(string key, string locationValue, string versionValue, string installDir)
+        {
+            try
+            {
+                using (RegistryKey reg = Registry.CurrentUser.OpenSubKey(key, true))
+                {
+                    if (reg == null) return;
+                    string location = Convert.ToString(reg.GetValue(locationValue));
+                    if (!string.IsNullOrWhiteSpace(location) && string.Equals(NormalizePath(location), NormalizePath(installDir), StringComparison.OrdinalIgnoreCase))
+                        reg.SetValue(versionValue, Program.AppVersion, RegistryValueKind.String);
+                }
+            }
+            catch (System.Security.SecurityException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (IOException) { }
+        }
+
+        static void ReplaceProgramFiles(string installDir)
+        {
+            string workDir = Path.Combine(installDir, ".memo-update-" + Guid.NewGuid().ToString("N"));
+            string staged = Path.Combine(workDir, "new");
+            string backups = Path.Combine(workDir, "old");
+            List<string> files = new List<string>();
+            List<string> changed = new List<string>();
+            bool keepBackups = false;
+            Directory.CreateDirectory(staged);
+            try
+            {
+                using (Stream resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"))
+                {
+                    if (resource == null) throw new IOException("安装包缺少更新文件。");
+                    using (ZipArchive zip = new ZipArchive(resource, ZipArchiveMode.Read))
+                    {
+                        foreach (ZipArchiveEntry entry in zip.Entries)
+                        {
+                            if (string.IsNullOrEmpty(entry.Name)) continue;
+                            string relative = entry.FullName.Replace('/', '\\');
+                            string path = Path.GetFullPath(Path.Combine(staged, relative));
+                            if (!path.StartsWith(staged + "\\", StringComparison.OrdinalIgnoreCase) ||
+                                !string.Equals(relative, path.Substring(staged.Length + 1), StringComparison.Ordinal))
+                                throw new IOException("更新包中含有无效的文件路径。");
+                            // 更新包只管理可执行文件、运行库和界面资源。自定义数据和 storage.json 由用户保留。
+                            if (!(relative.Equals(Program.AppTitle + ".exe", StringComparison.OrdinalIgnoreCase) ||
+                                  relative.Equals("Uninstall.exe", StringComparison.OrdinalIgnoreCase) ||
+                                  relative.StartsWith(@"app\ui\", StringComparison.OrdinalIgnoreCase) ||
+                                  (string.Equals(Path.GetDirectoryName(relative), "app", StringComparison.OrdinalIgnoreCase) &&
+                                   string.Equals(Path.GetExtension(relative), ".dll", StringComparison.OrdinalIgnoreCase))))
+                                continue;
+                            Directory.CreateDirectory(Path.GetDirectoryName(path));
+                            entry.ExtractToFile(path);
+                            files.Add(relative);
+                        }
+                    }
+                }
+                if (!File.Exists(Path.Combine(staged, Program.AppTitle + ".exe")) || !File.Exists(Path.Combine(staged, @"app\ui\index.html")))
+                    throw new IOException("安装包中的程序文件不完整。");
+
+                foreach (string relative in files)
+                {
+                    string target = Path.Combine(installDir, relative);
+                    DirectoryInfo parentDir = new FileInfo(target).Directory;
+                    while (parentDir != null)
+                    {
+                        if (parentDir.Exists && (parentDir.Attributes & FileAttributes.ReparsePoint) != 0)
+                            throw new IOException("更新目录中存在重定向路径，请手动更新：" + parentDir.FullName);
+                        if (string.Equals(NormalizePath(parentDir.FullName), NormalizePath(installDir), StringComparison.OrdinalIgnoreCase)) break;
+                        parentDir = parentDir.Parent;
+                    }
+                    if (File.Exists(target))
+                    {
+                        string backup = Path.Combine(backups, relative);
+                        Directory.CreateDirectory(Path.GetDirectoryName(backup));
+                        File.Move(target, backup);
+                    }
+                    else Directory.CreateDirectory(Path.GetDirectoryName(target));
+                    changed.Add(relative);
+                    File.Move(Path.Combine(staged, relative), target);
+                }
+            }
+            catch (Exception ex)
+            {
+                for (int i = changed.Count - 1; i >= 0; i--)
+                {
+                    string target = Path.Combine(installDir, changed[i]);
+                    string backup = Path.Combine(backups, changed[i]);
+                    try
+                    {
+                        // 暂存文件仍存在时，此文件的替换尚未完成。
+                        if (!File.Exists(Path.Combine(staged, changed[i]))) File.Delete(target);
+                        if (File.Exists(backup)) File.Move(backup, target);
+                    }
+                    catch (Exception) { keepBackups = true; }
+                }
+                if (ex is UnauthorizedAccessException && !keepBackups) throw;
+                string message = keepBackups ? "更新中断，原程序文件的备份位于 " + backups : "更新失败，原版本仍可使用。";
+                throw new IOException(message + "\r\n" + ex.Message, ex);
+            }
+            finally
+            {
+                if (!keepBackups)
+                {
+                    try { Directory.Delete(workDir, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                }
+            }
         }
 
         public static void RunInstall(InstallOptions opts, Action<int, string> report)

@@ -8,15 +8,18 @@
 </head>
 <body>
 <div id="app" class="app">
-  <aside id="sidebar">
+  <aside id="sidebar" aria-labelledby="folders-title">
     <div class="pane-toolbar sb-toolbar">
-      <button class="tb-btn" id="btn-sidebar" data-tip="隐藏/显示文件夹 (Ctrl+Alt+S)"></button>
+      <button class="tb-btn" id="btn-sidebar" aria-label="收起文件夹栏" data-tip="隐藏文件夹 (Ctrl+Alt+S)"></button>
+      <div class="flex1"></div>
+      <button class="tb-btn" id="btn-settings" aria-label="设置" data-tip="设置 (Ctrl+,)"></button>
     </div>
-    <div id="folder-tree" class="sb-scroll"></div>
-    <div class="sb-bottom">
-      <button class="sb-newfolder" id="btn-new-folder"></button>
-      <button class="tb-btn" id="btn-settings" data-tip="设置"></button>
+    <div class="sb-head">
+      <h1 id="folders-title">文件夹</h1>
+      <button class="tb-btn accent" id="btn-new-folder" aria-label="新建文件夹" aria-haspopup="menu" data-tip="新建文件夹"></button>
     </div>
+    <nav id="folder-tree" class="sb-scroll" aria-label="浏览备忘录"></nav>
+    <div id="sidebar-trash" class="sb-bottom"></div>
   </aside>
   <div class="resizer" id="rs-sidebar"></div>
 
@@ -29,13 +32,14 @@
       </div>
       <div class="flex1"></div>
       <button class="tb-btn" id="btn-delete" data-tip="删除 (Delete)"></button>
+      <button class="tb-btn" id="btn-list-more" aria-label="列表显示选项" data-tip="显示选项"></button>
     </div>
     <div class="list-head">
       <div class="lh-text">
         <h1 id="list-title">备忘录</h1>
         <div id="list-count" class="muted"></div>
       </div>
-      <button class="tb-btn" id="btn-list-more" data-tip="显示选项"></button>
+      <button class="tb-btn accent" id="btn-compose" aria-label="新建备忘录" aria-keyshortcuts="Control+N" data-tip="新建备忘录 (Ctrl+N)"></button>
     </div>
     <div class="search-wrap">
       <div class="search">
@@ -51,7 +55,8 @@
   <main id="editorpane">
     <div class="pane-toolbar editor-toolbar">
       <button class="tb-btn" id="btn-back" data-tip="返回画廊" hidden></button>
-      <button class="tb-btn accent" id="btn-compose" data-tip="新建备忘录 (Ctrl+N)"></button>
+      <button class="tb-btn" id="btn-undo" type="button" aria-label="撤销编辑" aria-keyshortcuts="Control+Z" data-tip="撤销编辑 (Ctrl+Z)" disabled></button>
+      <button class="tb-btn" id="btn-redo" type="button" aria-label="重做编辑" aria-keyshortcuts="Control+Y Control+Shift+Z" data-tip="重做编辑 (Ctrl+Y / Ctrl+Shift+Z)" disabled></button>
       <div class="tb-sep"></div>
       <button class="tb-btn" id="btn-format" data-tip="格式"></button>
       <button class="tb-btn" id="btn-checklist" data-tip="清单 (Ctrl+Shift+L)"></button>
@@ -139,6 +144,7 @@
 <div id="toast" class="toast" hidden></div>
 <script src="js/util.js"></script>
 <script src="js/store.js"></script>
+<script src="js/folder-media.js"></script>
 <script src="js/editor.js"></script>
 <script src="js/app.js"></script>
 </body>
