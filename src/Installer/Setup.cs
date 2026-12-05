@@ -12,17 +12,15 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: AssemblyTitle("备忘录 安装程序")]
-[assembly: AssemblyDescription("备忘录 v2.0 一键安装程序")]
+[assembly: AssemblyDescription("备忘录 一键安装程序")]
 [assembly: AssemblyProduct("备忘录")]
-[assembly: AssemblyVersion("2.0.0.0")]
-[assembly: AssemblyFileVersion("2.0.0.0")]
 
 namespace MemoInstaller
 {
     static class Program
     {
         public const string AppTitle = "备忘录";
-        public const string AppVersion = "2.0.0";
+        public const string AppVersion = BuildVersion.Current;
         public const string RegAppKey = @"Software\KeleMemoApp";
         public const string RegUninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\KeleMemoApp";
 
@@ -321,7 +319,7 @@ namespace MemoInstaller
         {
             using (Graphics g = CreateGraphics()) s = g.DpiX / 96f;
 
-            Text = "安装 备忘录 v2.0";
+            Text = "安装 备忘录 v" + Program.AppVersion;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
@@ -360,7 +358,7 @@ namespace MemoInstaller
             };
             Label lblSub = new Label
             {
-                Text = "v2.0 · 纯本地离线备忘录（富文本 / 清单 / 智能文件夹 / AES-256 锁定）",
+                Text = "v" + Program.AppVersion + " · 纯本地离线备忘录（富文本 / 清单 / 智能文件夹 / AES-256 锁定）",
                 ForeColor = Color.FromArgb(110, 110, 115),
                 Location = new Point(S(86), S(47)),
                 AutoSize = true

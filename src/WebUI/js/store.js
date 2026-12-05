@@ -35,7 +35,7 @@ const Bridge = (function () {
   async function fallbackCall(cmd, p) {
     const LS_KEY = 'memo_v2_store';
     if (cmd === 'loadStore') {
-      return { storeJson: localStorage.getItem(LS_KEY) || null, migratedNotes: [], dataPath: '浏览器本地存储 (LocalStorage)' };
+      return { storeJson: localStorage.getItem(LS_KEY) || null, migratedNotes: [], dataPath: '浏览器本地存储 (LocalStorage)', appVersion: '0.0.2' };
     }
     if (cmd === 'saveStore') {
       localStorage.setItem(LS_KEY, p.json);
@@ -153,6 +153,7 @@ const Store = (function () {
 
   let data = null;
   let dataPath = '';
+  let appVersion = '0.0.2';
   let sessionVaultKey = null;
   const sessionHtml = new Map(); // noteId -> decrypted html in RAM
   let idleTimer = null;
@@ -263,6 +264,7 @@ const Store = (function () {
   async function init() {
     const res = await Bridge.call('loadStore');
     dataPath = res.dataPath || '';
+    if (res.appVersion) appVersion = res.appVersion;
     if (res.storeJson) {
       try { data = JSON.parse(res.storeJson); } catch (e) { data = null; }
     }
@@ -644,6 +646,7 @@ const Store = (function () {
     get data() { return data; },
     get settings() { return data.settings; },
     get dataPath() { return dataPath; },
+    get appVersion() { return appVersion; },
     setDataPath(p) { if (p) dataPath = p; },
     save: saveDebounced,
     flush: persistNow,

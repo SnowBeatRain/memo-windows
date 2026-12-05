@@ -17,8 +17,6 @@ using Microsoft.Web.WebView2.WinForms;
 [assembly: AssemblyTitle("备忘录")]
 [assembly: AssemblyProduct("备忘录")]
 [assembly: AssemblyCompany("Local Memo")]
-[assembly: AssemblyVersion("2.0.0.0")]
-[assembly: AssemblyFileVersion("2.0.0.0")]
 
 namespace MemoV2
 {
@@ -478,6 +476,7 @@ namespace MemoV2
             res["storeJson"] = storeJson;
             res["migratedNotes"] = migrated;
             res["dataPath"] = this.dataDir;
+            res["appVersion"] = BuildVersion.Current;
             return res;
         }
 

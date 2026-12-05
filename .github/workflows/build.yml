@@ -27,14 +27,14 @@ jobs:
         with:
           name: memo-windows-release
           path: |
-            dist/*_Setup.exe
-            dist/*_Portable.zip
+            dist/*_Setup*.exe
+            dist/*_Portable*.zip
 
       - name: Publish GitHub Release on Tag
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/*_Setup.exe
-            dist/*_Portable.zip
+            dist/*_Setup*.exe
+            dist/*_Portable*.zip
           generate_release_notes: true

@@ -106,3 +106,18 @@ if (-not (Test-Path $icoPath)) {
     $bw.Flush()
     [IO.File]::WriteAllBytes($icoPath, $ico.ToArray())
 }
+
+# 3. Generate vendor\AppVersion.g.cs from root VERSION file
+$verFile = Join-Path $repoRoot 'VERSION'
+$semVer  = if (Test-Path $verFile) { (Get-Content $verFile -Raw).Trim() } else { '0.0.2' }
+if ($semVer -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid VERSION format: $semVer" }
+$asmVer  = "$semVer.0"
+$verCs   = @"
+using System.Reflection;
+[assembly: AssemblyVersion("$asmVer")]
+[assembly: AssemblyFileVersion("$asmVer")]
+[assembly: AssemblyInformationalVersion("$semVer")]
+internal static class BuildVersion { public const string Current = "$semVer"; }
+"@
+[IO.File]::WriteAllText((Join-Path $vendorDir 'AppVersion.g.cs'), $verCs, (New-Object System.Text.UTF8Encoding $false))
+

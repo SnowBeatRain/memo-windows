@@ -9,7 +9,6 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("卸载 备忘录")]
 [assembly: AssemblyProduct("备忘录")]
-[assembly: AssemblyVersion("2.0.0.0")]
 
 namespace MemoUninstaller
 {

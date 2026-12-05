@@ -8,6 +8,8 @@ $repoRoot  = Split-Path -Parent $scriptDir
 if ($LASTEXITCODE -ne 0) { throw "Dependency setup failed" }
 
 $appName = -join [char[]](0x5907, 0x5FD8, 0x5F55)
+$semVer  = (Get-Content (Join-Path $repoRoot 'VERSION') -Raw).Trim()
+$verCs   = Join-Path $repoRoot 'vendor\AppVersion.g.cs'
 $wvDir   = Join-Path $repoRoot 'vendor\webview2'
 $icoPath = Join-Path $repoRoot 'vendor\memo.ico'
 $csc     = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
@@ -41,6 +43,7 @@ $mainArgs = @(
     '/r:System.Drawing.dll',
     '/r:System.Core.dll',
     '/r:System.Web.Extensions.dll',
+    $verCs,
     (Join-Path $repoRoot 'src\App\Program.cs')
 )
 & $csc @mainArgs
@@ -55,20 +58,23 @@ $uninstArgs = @(
     '/r:System.Windows.Forms.dll',
     '/r:System.Drawing.dll',
     '/r:System.Core.dll',
+    $verCs,
     (Join-Path $repoRoot 'src\Installer\Uninstall.cs')
 )
 & $csc @uninstArgs
 if ($LASTEXITCODE -ne 0) { throw "Uninstall.exe compile failed with exit code $LASTEXITCODE" }
 
 # 4. Create Portable ZIP & embedded payload.zip
-$portableZip = Join-Path $distDir ($appName + '_Portable.zip')
+Get-ChildItem $distDir -Filter '*_Setup*.exe' -ErrorAction SilentlyContinue | Remove-Item -Force
+Get-ChildItem $distDir -Filter '*_Portable*.zip' -ErrorAction SilentlyContinue | Remove-Item -Force
+$portableZip = Join-Path $distDir ("{0}_Portable_v{1}.zip" -f $appName, $semVer)
 $payloadZip  = Join-Path $distDir '_payload.zip'
-Remove-Item $portableZip, $payloadZip -Force -ErrorAction SilentlyContinue
+Remove-Item $payloadZip -Force -ErrorAction SilentlyContinue
 [System.IO.Compression.ZipFile]::CreateFromDirectory($stageDir, $payloadZip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
 Copy-Item $payloadZip -Destination $portableZip -Force
 
 # 5. Compile single-file Setup.exe installer
-$setupExe = Join-Path $distDir ($appName + '_Setup.exe')
+$setupExe = Join-Path $distDir ("{0}_Setup_v{1}.exe" -f $appName, $semVer)
 $setupArgs = @(
     '/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/codepage:65001',
     "/win32icon:$icoPath",
@@ -79,6 +85,7 @@ $setupArgs = @(
     '/r:System.Core.dll',
     '/r:System.IO.Compression.dll',
     '/r:System.IO.Compression.FileSystem.dll',
+    $verCs,
     (Join-Path $repoRoot 'src\Installer\Setup.cs')
 )
 & $csc @setupArgs

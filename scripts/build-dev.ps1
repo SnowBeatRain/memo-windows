@@ -47,6 +47,7 @@ $cscArgs = @(
     '/r:System.Drawing.dll',
     '/r:System.Core.dll',
     '/r:System.Web.Extensions.dll',
+    (Join-Path $repoRoot 'vendor\AppVersion.g.cs'),
     (Join-Path $repoRoot 'src\App\Program.cs')
 )
 & $csc @cscArgs

@@ -1445,7 +1445,8 @@ const App = (function () {
       h('div', { class: 'form-row' }, h('label', { text: '备忘录密码 (AES-256)' }), pwBtn),
       h('div', { class: 'form-row' }, h('label', { text: '自动重新上锁' }), lockTimeSel),
       h('div', { class: 'form-row' }, h('label', { text: '数据存储目录' }), h('div', { style: { display: 'flex', gap: '6px' } }, folderBtn, changeFolderBtn)),
-      pathLabel
+      pathLabel,
+      h('div', { style: { fontSize: '11.5px', color: 'var(--text-3)', textAlign: 'right', marginTop: '2px' }, text: '当前版本：v' + Store.appVersion })
     );
 
     const saved = await UI.modal({

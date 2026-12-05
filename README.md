@@ -31,12 +31,15 @@
 
 ```text
 memo-windows/
+├── VERSION                     # 全局唯一版本号源（如 0.0.2）
+├── CHANGELOG.md                # 版本变更日志
 ├── .github/workflows/
 │   └── build.yml               # GitHub Actions 自动构建与发版工作流
 ├── scripts/
-│   ├── ensure-deps.ps1         # 自动拉取 WebView2 SDK 与生成多尺寸高清图标
+│   ├── bump-version.ps1        # 一键升级版本号、打包、提交与打 Git Tag
+│   ├── ensure-deps.ps1         # 自动拉取 WebView2 SDK、生成图标与版本程序集信息
 │   ├── build-dev.ps1           # 构建开发便携版 (dist/portable)
-│   └── build-installer.ps1     # 构建单文件安装包 (Setup.exe) 与绿色压缩包 (Portable.zip)
+│   └── build-installer.ps1     # 构建带版本号的 Setup 安装包与 Portable 绿色压缩包
 └── src/
     ├── App/
     │   └── Program.cs          # C# WinForms + WebView2 原生宿主与本地存储桥接
@@ -66,16 +69,28 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-dev.ps1 -Run
 # 2. 开启开发者工具调试模式启动
 powershell -ExecutionPolicy Bypass -File .\scripts\build-dev.ps1 -Run -DevTools
 
-# 3. 打包单文件安装程序 (dist\备忘录_Setup.exe) 与绿色版压缩包 (dist\备忘录_Portable.zip)
+# 3. 打包单文件安装程序 (dist\备忘录_Setup_v0.0.2.exe) 与绿色版压缩包 (dist\备忘录_Portable_v0.0.2.zip)
 powershell -ExecutionPolicy Bypass -File .\scripts\build-installer.ps1
+```
+
+### 版本管理与一键发版
+
+全项目版本号统一由根目录 `VERSION` 文件驱动（自动注入主程序、安装器、Windows「已安装的应用」注册表、软件内设置面板及安装包文件名）：
+
+```powershell
+# 升级补丁版本号（如 0.0.2 -> 0.0.3），并自动重新打包、提交和打 Git Tag
+powershell -ExecutionPolicy Bypass -File .\scripts\bump-version.ps1 -Part patch -Build -Commit -Tag
+
+# 或直接指定目标版本号
+powershell -ExecutionPolicy Bypass -File .\scripts\bump-version.ps1 0.1.0 -Build -Commit -Tag
 ```
 
 ### 安装包静默参数（可选）
 
-`备忘录_Setup.exe` 除图形界面一键安装外，也支持命令行静默部署：
+`备忘录_Setup_v*.exe` 除图形界面一键安装外，也支持命令行静默部署：
 
 ```powershell
-.\dist\备忘录_Setup.exe /S "/INSTALLDIR=D:\Apps\备忘录" "/DATADIR=D:\MemoData" /NOLAUNCH
+.\dist\备忘录_Setup_v0.0.2.exe /S "/INSTALLDIR=D:\Apps\备忘录" "/DATADIR=D:\MemoData" /NOLAUNCH
 ```
 
 ---
