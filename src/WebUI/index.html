@@ -57,6 +57,8 @@
       <button class="tb-btn" id="btn-checklist" data-tip="清单 (Ctrl+Shift+L)"></button>
       <button class="tb-btn" id="btn-table" data-tip="表格 (Ctrl+Alt+T)"></button>
       <button class="tb-btn" id="btn-image" data-tip="插入图片"></button>
+      <button class="tb-btn" id="btn-attach" data-tip="插入 PDF 或文件附件"></button>
+      <button class="tb-btn" id="btn-sketch" data-tip="手绘涂鸦画板"></button>
       <div class="flex1"></div>
       <button class="tb-btn" id="btn-lock" data-tip="锁定"></button>
       <button class="tb-btn" id="btn-share" data-tip="共享与导出"></button>
@@ -115,6 +117,21 @@
     <div id="table-bar" class="table-bar" hidden></div>
     <div id="math-ghost" class="math-ghost" hidden></div>
   </main>
+
+  <section id="attpane" class="attpane" hidden>
+    <div class="pane-toolbar att-toolbar">
+      <button class="tb-btn" id="btn-sidebar3" data-tip="显示文件夹" hidden></button>
+      <div class="att-title">附件浏览</div>
+      <div class="seg att-tabs" id="att-tabs">
+        <button data-tab="media" class="active">照片与涂鸦</button>
+        <button data-tab="docs">PDF 与文件</button>
+        <button data-tab="links">网页链接</button>
+      </div>
+      <div class="flex1"></div>
+      <div class="search small"><span class="search-ic" id="att-search-ic"></span><input id="att-search" placeholder="筛选附件或来源备忘录" spellcheck="false"></div>
+    </div>
+    <div id="att-body" class="att-body"></div>
+  </section>
 </div>
 <div id="popover-layer"></div>
 <div id="modal-layer"></div>

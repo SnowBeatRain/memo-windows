@@ -96,6 +96,11 @@ const ICON_PATHS = {
   strike: '<path d="M4 12h16M16 7.5c-.6-1.6-2.2-2.5-4.3-2.5-2.4 0-4.2 1.3-4.2 3.2 0 1.2.7 2 1.8 2.6M8 16.5c.6 1.6 2.3 2.5 4.3 2.5 2.6 0 4.2-1.3 4.2-3.2 0-.5-.1-.9-.3-1.3"/>',
   indentR: '<path d="M10 6h10M10 12h10M10 18h10M4 9l3 3-3 3"/>',
   indentL: '<path d="M10 6h10M10 12h10M10 18h10M7 9l-3 3 3 3"/>',
+  paperclip: '<path d="M21.44 11.05l-8.49 8.49a5.5 5.5 0 0 1-7.78-7.78l8.84-8.84a3.67 3.67 0 0 1 5.19 5.19l-8.84 8.84a1.83 1.83 0 0 1-2.59-2.59l7.78-7.78"/>',
+  sketch: '<path d="M16.86 3.49a2.1 2.1 0 0 1 2.97 2.97L8.5 17.8 4 19l1.2-4.5z"/><path d="M14.5 5.85l3 3M4 21h16"/>',
+  history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3.5 2"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14.5 14.5 0 0 1 0 18M12 3a14.5 14.5 0 0 0 0 18"/>',
+  bolt: '<path d="M13 2.5L4.5 13.5h6.5L10 21.5l9.5-11.5H13z"/>',
 };
 
 function icon(name, cls) {
@@ -120,6 +125,13 @@ function fmtListDate(ts) {
 function fmtFull(ts) {
   const d = new Date(ts);
   return d.getFullYear() + '年' + (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + hm(d);
+}
+
+function fmtBytes(n) {
+  const b = Number(n) || 0;
+  if (b < 1024) return b + ' B';
+  if (b < 1048576) return (b / 1024).toFixed(b < 10240 ? 1 : 0) + ' KB';
+  return (b / 1048576).toFixed(1) + ' MB';
 }
 
 function dateGroup(ts) {
@@ -148,6 +160,14 @@ function htmlToText(html) {
       const tag = c.tagName;
       if (tag === 'BR') { out += '\n'; continue; }
       if (tag === 'IMG') continue;
+      if (c.classList && c.classList.contains('att-card')) {
+        out += '\n[附件: ' + (c.getAttribute('data-name') || '文件') + ']\n';
+        continue;
+      }
+      if (c.classList && c.classList.contains('link-card')) {
+        out += '\n' + (c.getAttribute('data-title') || c.getAttribute('data-url') || '') + '\n';
+        continue;
+      }
       if (c.classList && c.classList.contains('math-res')) { out += c.textContent; continue; }
       const block = BLOCK_TAGS.has(tag);
       if (block && out && !out.endsWith('\n')) out += '\n';
@@ -215,7 +235,12 @@ function sanitizeHtml(html) {
       else if (tag === 'HR') { parent.appendChild(document.createElement('hr')); continue; }
       else if (tag === 'IMG') {
         const src = c.getAttribute('src') || '';
-        if (/^(https?:|data:image\/)/i.test(src)) { const im = document.createElement('img'); im.setAttribute('src', src); parent.appendChild(im); }
+        if (/^(https?:|data:image\/)/i.test(src)) {
+          const im = document.createElement('img');
+          im.setAttribute('src', src);
+          if (c.getAttribute('data-file')) im.setAttribute('data-file', c.getAttribute('data-file'));
+          parent.appendChild(im);
+        }
         continue;
       }
       if (el) {
@@ -277,6 +302,17 @@ function htmlToMarkdown(html) {
   }
   for (const el of t.content.children) {
     const tag = el.tagName;
+    if (tag === 'DIV' && el.classList.contains('att-card')) {
+      closeCode();
+      out.push('[' + (el.getAttribute('data-name') || '附件') + '](' + (el.getAttribute('data-file') || el.getAttribute('data-url') || '') + ')');
+      continue;
+    }
+    if (tag === 'DIV' && el.classList.contains('link-card')) {
+      closeCode();
+      const u = el.getAttribute('data-url') || '';
+      out.push('[' + (el.getAttribute('data-title') || u) + '](' + u + ')');
+      continue;
+    }
     if (tag === 'DIV' && el.classList.contains('mono')) {
       if (!inCode) { out.push('```'); inCode = true; }
       out.push(el.textContent.replace(/\u00a0/g, ' '));

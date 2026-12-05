@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.0.3] - 2026-12-05
+
+### Added
+- **Quick Note & System Tray**: Minimize-to-tray support, tray context menu, and configurable global hotkey (`Ctrl+Alt+N` / `Win+Alt+N` / `Ctrl+Shift+Space` / `Alt+Q`) to summon a floating Quick Note popup anywhere on Windows.
+- **PDF Inline Preview & File Attachments**: Attach PDFs and arbitrary files via toolbar picker or drag-and-drop; PDFs support expandable inline reading right inside the note body.
+- **Attachments Browser**: Dedicated sidebar view aggregating all Photos/Sketches, PDFs/Documents, and Web Links across notes with one-click jump to source note.
+- **Web Link Preview Cards**: Optional rich bookmark cards with async page `<title>` and `<meta description>` fetching, convertible to/from plain links.
+- **Built-in Sketch Canvas**: Interactive drawing board (Pen, Marker, Line, Arrow, Rectangle, Eraser, multi-color & stroke sizes, Undo/Redo, and re-editing saved sketches).
+- **Note Version History**: Automatic per-note historical snapshots (up to 10 revisions) with side-by-side preview and one-click restore.
+- **Apple Notes Multi-Format Importer**: Import single or bulk notes from Apple `privacy.apple.com` `.zip` archives, exported folders, `.rtfd` bundles, `.rtf`, `.html` (rewriting local/base64 images), and `.md` (rewriting relative image paths) while preserving folder hierarchy and timestamps.
+
 ## [0.0.2] - 2026-12-05
 
 ### Added

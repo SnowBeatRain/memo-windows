@@ -85,6 +85,7 @@ const Editor = (function () {
     $$('.sec-fold-gutter', clone).forEach(n => n.remove());
     $$('.sec-hidden', clone).forEach(n => n.classList.remove('sec-hidden'));
     $$('img.sel', clone).forEach(n => n.classList.remove('sel'));
+    $$('.att-card, .link-card', clone).forEach(c => { c.innerHTML = ''; });
     $$('span.find-hit', clone).forEach(sp => {
       const p = sp.parentNode;
       while (sp.firstChild) p.insertBefore(sp.firstChild, sp);
@@ -177,7 +178,106 @@ const Editor = (function () {
       btn.innerHTML = icon(collapsed ? 'chevR' : 'chevD');
       btn.setAttribute('data-tip', collapsed ? '展开章节' : '折叠章节');
     });
+    hydrateRichCards();
     applyCollapsedVisibility();
+  }
+
+  function hydrateRichCards() {
+    $$('.att-card', el).forEach(card => {
+      if (card.firstElementChild) return;
+      card.contentEditable = 'false';
+      const fn = card.getAttribute('data-file') || '';
+      const url = card.getAttribute('data-url') || '';
+      const name = card.getAttribute('data-name') || fn || '附件';
+      const size = Number(card.getAttribute('data-size')) || 0;
+      const ext = (card.getAttribute('data-ext') || name.split('.').pop() || 'file').toLowerCase();
+      const isPdf = ext === 'pdf';
+      const expanded = card.getAttribute('data-expanded') === 'true';
+
+      const actions = h('div', { class: 'att-actions' });
+      if (isPdf && url) {
+        actions.appendChild(h('button', {
+          class: 'pill-btn',
+          text: expanded ? '收起预览' : '内嵌预览',
+          onclick: (e) => {
+            e.stopPropagation();
+            card.setAttribute('data-expanded', expanded ? 'false' : 'true');
+            card.innerHTML = '';
+            hydrateRichCards();
+            emitChange();
+          },
+        }));
+      }
+      actions.appendChild(h('button', {
+        class: 'pill-btn', text: '打开',
+        onclick: (e) => { e.stopPropagation(); if (fn) Bridge.call('openMediaFile', { fileName: fn }); else if (url) Bridge.call('openExternal', { url }); },
+      }));
+      if (Bridge.isWV2 && fn) {
+        actions.appendChild(h('button', {
+          class: 'tb-btn small', html: icon('folder'), 'data-tip': '在文件夹中显示',
+          onclick: (e) => { e.stopPropagation(); Bridge.call('revealMediaFile', { fileName: fn }); },
+        }));
+      }
+      if (!readOnly) {
+        actions.appendChild(h('button', {
+          class: 'tb-btn small', html: icon('trash'), 'data-tip': '移除附件',
+          onclick: (e) => { e.stopPropagation(); card.remove(); emitChange(); },
+        }));
+      }
+
+      card.appendChild(h('div', { class: 'att-card-head' },
+        h('div', { class: 'att-badge' + (isPdf ? ' is-pdf' : ''), text: (ext || 'FILE').slice(0, 4) }),
+        h('div', { class: 'att-info' },
+          h('div', { class: 'att-name', text: name }),
+          h('div', { class: 'att-sub', text: (isPdf ? 'PDF 文稿' : (ext.toUpperCase() + ' 文件')) + (size ? ' · ' + fmtBytes(size) : '') })
+        ),
+        actions
+      ));
+
+      if (isPdf && expanded && url) {
+        card.appendChild(h('div', { class: 'att-pdf-wrap' },
+          h('iframe', { class: 'pdf-frame', src: url })
+        ));
+      }
+    });
+
+    $$('.link-card', el).forEach(lc => {
+      if (lc.firstElementChild) return;
+      lc.contentEditable = 'false';
+      const url = lc.getAttribute('data-url') || '';
+      const title = lc.getAttribute('data-title') || url;
+      const desc = lc.getAttribute('data-desc') || '';
+      let host = lc.getAttribute('data-host') || '';
+      if (!host) { try { host = new URL(url).hostname; } catch (e) { host = url; } }
+
+      const btns = h('div', { class: 'lc-btns' });
+      if (!readOnly) {
+        btns.appendChild(h('button', {
+          class: 'pill-btn', text: '纯文本', 'data-tip': '转为普通文本链接',
+          onclick: (e) => {
+            e.stopPropagation();
+            const d = h('div', null, h('a', { href: url, text: title }));
+            lc.replaceWith(d);
+            emitChange();
+          },
+        }));
+        btns.appendChild(h('button', {
+          class: 'tb-btn small', html: icon('trash'), 'data-tip': '删除卡片',
+          onclick: (e) => { e.stopPropagation(); lc.remove(); emitChange(); },
+        }));
+      }
+
+      lc.append(
+        h('div', { class: 'lc-icon', html: icon('globe') }),
+        h('div', { class: 'lc-body' },
+          h('div', { class: 'lc-title', text: title }),
+          desc ? h('div', { class: 'lc-desc', text: desc }) : null,
+          h('div', { class: 'lc-host', text: host })
+        ),
+        btns
+      );
+      lc.onclick = () => { if (url) Bridge.call('openExternal', { url }); };
+    });
   }
 
   function applyCollapsedVisibility() {
@@ -1063,18 +1163,23 @@ const Editor = (function () {
       heads.length ? heads.map(hd => h('option', { value: hd.text, text: hd.text })) : [h('option', { value: '', text: '（本篇暂无标题章节）' })]
     );
     const titleInput = h('input', { class: 'modal-input', type: 'text', value: selText, placeholder: '显示名称（可选）' });
+    const cardChk = h('label', { style: { display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer' } },
+      h('input', { type: 'checkbox' }),
+      '显示为网页预览卡片（自动抓取标题与摘要）'
+    );
 
     typeSel.onchange = () => {
       urlInput.hidden = typeSel.value !== 'url';
+      cardChk.hidden = typeSel.value !== 'url';
       noteSel.hidden = typeSel.value !== 'note';
       secSel.hidden = typeSel.value !== 'sec';
     };
 
-    const body = h('div', { class: 'form-grid' }, typeSel, urlInput, noteSel, secSel, titleInput);
+    const body = h('div', { class: 'form-grid' }, typeSel, urlInput, noteSel, secSel, titleInput, cardChk);
     const res = await UI.modal({
       title: '添加链接',
       body,
-      buttons: [{ label: '取消', value: null }, { label: '添加', primary: true, value: () => ({ type: typeSel.value, url: urlInput.value.trim(), noteId: noteSel.value, sec: secSel.value, label: titleInput.value.trim() }) }],
+      buttons: [{ label: '取消', value: null }, { label: '添加', primary: true, value: () => ({ type: typeSel.value, url: urlInput.value.trim(), noteId: noteSel.value, sec: secSel.value, label: titleInput.value.trim(), asCard: cardChk.querySelector('input').checked }) }],
       validate: v => {
         if (v.type === 'url' && !v.url) return '请输入网址';
         if (v.type === 'note' && !v.noteId) return '没有可链接的其他备忘录';
@@ -1093,6 +1198,10 @@ const Editor = (function () {
     let a;
     if (res.type === 'url') {
       const href = /^(https?:|mailto:)/i.test(res.url) ? res.url : ('https://' + res.url);
+      if (res.asCard && /^https?:\/\//i.test(href)) {
+        await insertLinkCardAtSelection(href, res.label);
+        return;
+      }
       a = h('a', { href, text: res.label || res.url });
     } else if (res.type === 'note') {
       const target = Store.getNote(res.noteId);
@@ -1236,18 +1345,302 @@ const Editor = (function () {
     const files = await Bridge.call('pickImages');
     if (!files || !files.length) return;
     el.focus();
-    for (const f of files) insertImgElement(f.url, f.fileName);
+    for (const f of files) insertImgElement(f.url, f.fileName, false);
     emitChange();
   }
 
-  function insertImgElement(src, fileName) {
-    const img = h('img', { src, 'data-file': fileName || '', class: 'img-md' });
+  function insertImgElement(src, fileName, isSketch) {
+    const attrs = { src, 'data-file': fileName || '', class: isSketch ? 'img-lg' : 'img-md' };
+    if (isSketch) attrs['data-sketch'] = 'true';
+    const img = h('img', attrs);
     const after = h('div', null, h('br'));
     const sel = window.getSelection();
     const blk = (sel.rangeCount && el.contains(sel.anchorNode) && topBlockOf(sel.anchorNode)) || el.lastElementChild;
     if (blk) blk.after(h('div', null, img), after);
     else el.append(h('div', null, img), after);
     setCaret(after, 0);
+  }
+
+  async function insertFilesFromPicker() {
+    if (readOnly || !currentNote) return;
+    const files = await Bridge.call('pickFiles');
+    if (!files || !files.length) return;
+    el.focus();
+    for (const f of files) {
+      const ext = (f.ext || '').toLowerCase();
+      if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'].includes(ext)) {
+        insertImgElement(f.url, f.fileName, false);
+      } else {
+        insertAttachmentCard(f);
+      }
+    }
+    emitChange();
+  }
+
+  function insertAttachmentCard(f) {
+    const ext = (f.ext || '').toLowerCase();
+    const card = h('div', {
+      class: 'att-card',
+      contenteditable: 'false',
+      'data-file': f.fileName || '',
+      'data-url': f.url || '',
+      'data-name': f.origName || f.fileName || '附件',
+      'data-size': String(f.size || 0),
+      'data-ext': ext,
+      'data-expanded': ext === 'pdf' ? 'true' : 'false',
+    });
+    const after = h('div', null, h('br'));
+    const sel = window.getSelection();
+    const blk = (sel.rangeCount && el.contains(sel.anchorNode) && topBlockOf(sel.anchorNode)) || el.lastElementChild;
+    if (blk) blk.after(card, after);
+    else el.append(card, after);
+    hydrateRichCards();
+    setCaret(after, 0);
+  }
+
+  async function insertLinkCardAtSelection(url, customTitle, replaceNode) {
+    let host = url;
+    try { host = new URL(url).hostname; } catch (e) { }
+    const card = h('div', {
+      class: 'link-card',
+      contenteditable: 'false',
+      'data-url': url,
+      'data-title': customTitle || '正在获取网页信息…',
+      'data-desc': '',
+      'data-host': host,
+    });
+    const after = h('div', null, h('br'));
+    if (replaceNode && el.contains(replaceNode)) {
+      const blk = topBlockOf(replaceNode);
+      if (blk && blk.textContent.trim() === replaceNode.textContent.trim()) {
+        blk.replaceWith(card, after);
+      } else {
+        replaceNode.remove();
+        if (blk) blk.after(card, after); else el.append(card, after);
+      }
+    } else {
+      const sel = window.getSelection();
+      const blk = (sel.rangeCount && el.contains(sel.anchorNode) && topBlockOf(sel.anchorNode)) || el.lastElementChild;
+      if (blk) blk.after(card, after); else el.append(card, after);
+    }
+    hydrateRichCards();
+    emitChange();
+
+    try {
+      const meta = await Bridge.call('fetchUrlMeta', { url });
+      if (el.contains(card) && meta) {
+        card.setAttribute('data-title', customTitle || meta.title || host);
+        card.setAttribute('data-desc', meta.desc || '');
+        card.setAttribute('data-host', meta.host || host);
+        card.innerHTML = '';
+        hydrateRichCards();
+        emitChange();
+      }
+    } catch (e) { }
+  }
+
+  /* ---------------- 内置手绘涂鸦画板 (Sketch Canvas) ---------------- */
+  async function openSketchModal(targetImg) {
+    if (readOnly || !currentNote) return;
+
+    let tool = 'pen'; // pen | marker | eraser | line | rect | arrow
+    let color = '#1D1D1F';
+    let size = 3.5;
+    const undoStack = [];
+    const redoStack = [];
+
+    const canvas = h('canvas', { width: '880', height: '480' });
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    if (targetImg && targetImg.src) {
+      await new Promise((resolve) => {
+        const im = new Image();
+        im.crossOrigin = 'anonymous';
+        im.onload = () => {
+          const scale = Math.min(canvas.width / im.width, canvas.height / im.height, 1);
+          const w = im.width * scale, hh = im.height * scale;
+          ctx.drawImage(im, (canvas.width - w) / 2, (canvas.height - hh) / 2, w, hh);
+          resolve();
+        };
+        im.onerror = () => resolve();
+        im.src = targetImg.src;
+      });
+    }
+
+    const pushState = () => {
+      undoStack.push(ctx.getImageData(0, 0, canvas.width, canvas.height));
+      if (undoStack.length > 25) undoStack.shift();
+      redoStack.length = 0;
+    };
+    pushState();
+
+    const toolDefs = [
+      { id: 'pen', label: '钢笔' },
+      { id: 'marker', label: '马克笔' },
+      { id: 'line', label: '直线' },
+      { id: 'arrow', label: '箭头' },
+      { id: 'rect', label: '矩形' },
+      { id: 'eraser', label: '橡皮' },
+    ];
+    const colors = ['#1D1D1F', '#D70015', '#F58200', '#E0B000', '#159947', '#0066CC', '#7B3FE4'];
+
+    const toolBtns = toolDefs.map(t => h('button', {
+      class: 'sk-tool' + (t.id === tool ? ' active' : ''),
+      text: t.label,
+      onclick: () => { tool = t.id; toolBtns.forEach((b, i) => b.classList.toggle('active', toolDefs[i].id === tool)); },
+    }));
+
+    const swatchBtns = colors.map(c => h('button', {
+      class: 'sk-swatch' + (c === color ? ' active' : ''),
+      style: { background: c },
+      onclick: () => {
+        color = c;
+        if (tool === 'eraser') { tool = 'pen'; toolBtns.forEach((b, i) => b.classList.toggle('active', toolDefs[i].id === tool)); }
+        swatchBtns.forEach((b, i) => b.classList.toggle('active', colors[i] === color));
+      },
+    }));
+
+    const sizeSel = h('select', { style: { width: '72px', height: '28px', fontSize: '12px' } },
+      h('option', { value: '2', text: '细线' }),
+      h('option', { value: '3.5', text: '中线' }),
+      h('option', { value: '7', text: '粗线' })
+    );
+    sizeSel.value = '3.5';
+    sizeSel.onchange = () => { size = Number(sizeSel.value) || 3.5; };
+
+    const doUndo = () => {
+      if (undoStack.length <= 1) return;
+      redoStack.push(undoStack.pop());
+      ctx.putImageData(undoStack[undoStack.length - 1], 0, 0);
+    };
+    const doRedo = () => {
+      if (!redoStack.length) return;
+      const st = redoStack.pop();
+      undoStack.push(st);
+      ctx.putImageData(st, 0, 0);
+    };
+    const doClear = () => {
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      pushState();
+    };
+
+    const bar = h('div', { class: 'sketch-bar' },
+      toolBtns,
+      h('span', { class: 'tb-sep' }),
+      swatchBtns,
+      h('span', { class: 'tb-sep' }),
+      sizeSel,
+      h('div', { class: 'flex1' }),
+      h('button', { class: 'sk-tool', text: '撤销', onclick: doUndo }),
+      h('button', { class: 'sk-tool', text: '重做', onclick: doRedo }),
+      h('button', { class: 'sk-tool', text: '清空', onclick: doClear })
+    );
+
+    let drawing = false, sx = 0, sy = 0, baseSnap = null;
+    const pt = (ev) => {
+      const r = canvas.getBoundingClientRect();
+      return { x: (ev.clientX - r.left) * (canvas.width / r.width), y: (ev.clientY - r.top) * (canvas.height / r.height) };
+    };
+
+    canvas.addEventListener('pointerdown', (ev) => {
+      ev.preventDefault();
+      canvas.setPointerCapture(ev.pointerId);
+      drawing = true;
+      const p = pt(ev);
+      sx = p.x; sy = p.y;
+      baseSnap = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      if (tool === 'pen' || tool === 'marker' || tool === 'eraser') {
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+      }
+    });
+
+    canvas.addEventListener('pointermove', (ev) => {
+      if (!drawing) return;
+      const p = pt(ev);
+      if (tool === 'pen' || tool === 'eraser') {
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = tool === 'eraser' ? '#FFFFFF' : color;
+        ctx.lineWidth = tool === 'eraser' ? size * 5 : size;
+        ctx.lineTo(p.x, p.y);
+        ctx.stroke();
+      } else if (tool === 'marker') {
+        ctx.putImageData(baseSnap, 0, 0);
+        ctx.save();
+        ctx.globalAlpha = 0.32;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = size * 4.5;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.lineTo(p.x, p.y);
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        ctx.putImageData(baseSnap, 0, 0);
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = size;
+        ctx.beginPath();
+        if (tool === 'line' || tool === 'arrow') {
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(p.x, p.y);
+          if (tool === 'arrow') {
+            const ang = Math.atan2(p.y - sy, p.x - sx);
+            const hl = 12 + size * 1.5;
+            ctx.moveTo(p.x, p.y);
+            ctx.lineTo(p.x - hl * Math.cos(ang - Math.PI / 6), p.y - hl * Math.sin(ang - Math.PI / 6));
+            ctx.moveTo(p.x, p.y);
+            ctx.lineTo(p.x - hl * Math.cos(ang + Math.PI / 6), p.y - hl * Math.sin(ang + Math.PI / 6));
+          }
+        } else if (tool === 'rect') {
+          ctx.strokeRect(sx, sy, p.x - sx, p.y - sy);
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+    });
+
+    const endStroke = () => {
+      if (!drawing) return;
+      drawing = false;
+      try { ctx.restore(); } catch (e) { }
+      pushState();
+    };
+    canvas.addEventListener('pointerup', endStroke);
+    canvas.addEventListener('pointercancel', endStroke);
+
+    const body = h('div', { class: 'form-grid' }, bar, h('div', { class: 'sketch-stage' }, canvas));
+    const ok = await UI.modal({
+      cls: 'sketch-modal',
+      title: targetImg ? '编辑手绘涂鸦' : '新建手绘涂鸦',
+      body,
+      dismissable: false,
+      buttons: [
+        { label: '取消', value: false },
+        { label: targetImg ? '更新涂鸦' : '插入备忘录', primary: true, value: true },
+      ],
+    });
+    if (!ok) return;
+
+    const dataUrl = canvas.toDataURL('image/png');
+    const b64 = dataUrl.split(',')[1];
+    const saved = await Bridge.call('saveMedia', { ext: 'png', base64: b64, sketch: true });
+    if (!saved) return;
+    if (targetImg && el.contains(targetImg)) {
+      targetImg.src = saved.url;
+      targetImg.setAttribute('data-file', saved.fileName);
+      targetImg.setAttribute('data-sketch', 'true');
+    } else {
+      el.focus();
+      insertImgElement(saved.url, saved.fileName, true);
+    }
+    emitChange();
   }
 
   async function saveFileBlobToMedia(file) {
@@ -1293,15 +1686,30 @@ const Editor = (function () {
     }
   }
 
+  async function saveAnyFileBlobToMedia(file) {
+    const dataUrl = await new Promise((resolve) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(fr.result);
+      fr.readAsDataURL(file);
+    });
+    const idx = String(dataUrl).indexOf(';base64,');
+    if (idx < 0) return null;
+    return Bridge.call('saveFile', { origName: file.name || 'attachment.bin', base64: String(dataUrl).slice(idx + 8) });
+  }
+
   async function onDrop(e) {
     if (readOnly || !currentNote) return;
     const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
-    const imgs = files.filter(f => f.type.startsWith('image/'));
-    if (!imgs.length) return;
+    if (!files.length) return;
     e.preventDefault();
-    for (const f of imgs) {
-      const saved = await saveFileBlobToMedia(f);
-      if (saved) insertImgElement(saved.url, saved.fileName);
+    for (const f of files) {
+      if (f.type.startsWith('image/')) {
+        const saved = await saveFileBlobToMedia(f);
+        if (saved) insertImgElement(saved.url, saved.fileName, false);
+      } else {
+        const saved = await saveAnyFileBlobToMedia(f);
+        if (saved) insertAttachmentCard(saved);
+      }
     }
     emitChange();
   }
@@ -1314,6 +1722,10 @@ const Editor = (function () {
     if (e.target.tagName === 'IMG' && el.contains(e.target)) {
       const img = e.target;
       selectImg(img);
+      const isSketch = img.hasAttribute('data-sketch') || (img.getAttribute('data-file') || '').startsWith('sketch_');
+      if (isSketch && !readOnly) {
+        items.push({ label: '继续编辑涂鸦…', icon: 'sketch', action: () => openSketchModal(img) }, { sep: true });
+      }
       items.push(
         { header: '图片显示尺寸' },
         { label: '小图', checked: img.classList.contains('img-sm'), action: () => { img.className = 'img-sm sel'; emitChange(); } },
@@ -1325,12 +1737,21 @@ const Editor = (function () {
       UI.menu(items, e.clientX, e.clientY);
       return;
     }
+    const ctxLink = !readOnly && closestInEditor(e.target, 'a[href]');
+    if (ctxLink && /^https?:\/\//i.test(ctxLink.getAttribute('href') || '')) {
+      items.push(
+        { label: '转为网页预览卡片', icon: 'globe', action: () => insertLinkCardAtSelection(ctxLink.getAttribute('href'), ctxLink.textContent.trim(), ctxLink) },
+        { sep: true }
+      );
+    }
     if (!readOnly) {
       items.push(
         { label: '段落与文字格式…', icon: 'format', action: () => openFormatPopover($('#btn-format')) },
         { label: '添加链接…', icon: 'link', shortcut: 'Ctrl+K', action: () => openAddLinkDialog() },
         { label: '插入清单', icon: 'checklist', shortcut: 'Ctrl+Shift+L', action: () => toggleList('checklist') },
         { label: '插入表格', icon: 'table', action: () => insertTable(2, 2) },
+        { label: '插入 PDF / 文件附件…', icon: 'paperclip', action: () => insertFilesFromPicker() },
+        { label: '新建手绘涂鸦…', icon: 'sketch', action: () => openSketchModal(null) },
         { label: '插入分隔线', icon: 'divider', action: () => insertDivider() },
       );
       if ($('ul.checklist', el)) {
@@ -1512,6 +1933,8 @@ const Editor = (function () {
     toggleHighlight,
     insertTable,
     insertImagesFromPicker,
+    insertFilesFromPicker,
+    openSketchModal,
     insertDivider,
     checklistBatch,
     collapseAllSections,

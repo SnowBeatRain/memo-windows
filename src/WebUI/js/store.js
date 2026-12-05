@@ -35,7 +35,7 @@ const Bridge = (function () {
   async function fallbackCall(cmd, p) {
     const LS_KEY = 'memo_v2_store';
     if (cmd === 'loadStore') {
-      return { storeJson: localStorage.getItem(LS_KEY) || null, migratedNotes: [], dataPath: '浏览器本地存储 (LocalStorage)', appVersion: '0.0.2' };
+      return { storeJson: localStorage.getItem(LS_KEY) || null, migratedNotes: [], dataPath: '浏览器本地存储 (LocalStorage)', appVersion: '0.0.3' };
     }
     if (cmd === 'saveStore') {
       localStorage.setItem(LS_KEY, p.json);
@@ -60,18 +60,51 @@ const Bridge = (function () {
         inp.click();
       });
     }
-    if (cmd === 'importMarkdown') {
+    if (cmd === 'pickFiles') {
       return new Promise((resolve) => {
-        const inp = h('input', { type: 'file', accept: '.md,.markdown,.txt', multiple: true });
+        const inp = h('input', { type: 'file', multiple: true });
         inp.onchange = async () => {
           const out = [];
-          for (const f of Array.from(inp.files || [])) out.push({ name: f.name, content: await f.text() });
+          for (const f of Array.from(inp.files || [])) {
+            const dataUrl = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(f); });
+            const ext = (f.name.split('.').pop() || 'bin').toLowerCase();
+            out.push({ fileName: f.name, origName: f.name, size: f.size, ext, url: dataUrl });
+          }
           resolve(out);
         };
         inp.oncancel = () => resolve([]);
         inp.click();
       });
     }
+    if (cmd === 'saveFile') {
+      const ext = ((p.origName || '').split('.').pop() || 'bin').toLowerCase();
+      const mime = ext === 'pdf' ? 'application/pdf' : 'application/octet-stream';
+      return { fileName: p.origName || ('file.' + ext), origName: p.origName || 'file', size: Math.round((p.base64 || '').length * 0.75), ext, url: 'data:' + mime + ';base64,' + p.base64 };
+    }
+    if (cmd === 'fetchUrlMeta') {
+      let host = p.url || '';
+      try { host = new URL(p.url).hostname; } catch (e) { }
+      return { url: p.url, title: host, desc: '', host };
+    }
+    if (cmd === 'importAppleNotes' || cmd === 'importMarkdown') {
+      return new Promise((resolve) => {
+        const inp = h('input', { type: 'file', accept: '.md,.markdown,.html,.htm,.txt,.rtf', multiple: true });
+        inp.onchange = async () => {
+          const out = [];
+          for (const f of Array.from(inp.files || [])) {
+            const ext = (f.name.split('.').pop() || 'txt').toLowerCase();
+            const fmt = (ext === 'html' || ext === 'htm') ? 'html' : (ext === 'md' || ext === 'markdown') ? 'md' : 'txt';
+            out.push({ name: f.name.replace(/\.[^.]+$/, ''), format: fmt, content: await f.text(), folders: [], created: f.lastModified || Date.now(), modified: f.lastModified || Date.now(), extraAttachments: [] });
+          }
+          resolve(out);
+        };
+        inp.oncancel = () => resolve([]);
+        inp.click();
+      });
+    }
+    if (cmd === 'openMediaFile' || cmd === 'revealMediaFile') { UI.toast('桌面版可直接打开或定位本地附件'); return {}; }
+    if (cmd === 'setTrayConfig') return { hotkeyActive: true };
+    if (cmd === 'openQuickNote') return {};
     if (cmd === 'exportFile') {
       const blob = new Blob([p.content], { type: 'text/plain;charset=utf-8' });
       const a = h('a', { href: URL.createObjectURL(blob), download: p.defaultName || '备忘录.md' });
@@ -153,7 +186,7 @@ const Store = (function () {
 
   let data = null;
   let dataPath = '';
-  let appVersion = '0.0.2';
+  let appVersion = '0.0.3';
   let sessionVaultKey = null;
   const sessionHtml = new Map(); // noteId -> decrypted html in RAM
   let idleTimer = null;
@@ -172,6 +205,8 @@ const Store = (function () {
     listWidth: 296,
     sidebarCollapsed: false,
     viewMode: 'list',
+    closeToTray: true,
+    quickNoteHotkey: 'ctrl+alt+n',
   };
 
   function makeInitialStore() {
@@ -219,14 +254,51 @@ const Store = (function () {
     const checkItems = $$('ul.checklist > li', t.content);
     const hasChecklist = checkItems.length > 0;
     const hasUnchecked = checkItems.some(li => li.getAttribute('data-checked') !== 'true');
+
+    const attachments = [];
+    $$('img', t.content).forEach(im => {
+      const src = im.getAttribute('src') || '';
+      const fn = im.getAttribute('data-file') || src.split('/').pop() || '图片';
+      const isSketch = im.hasAttribute('data-sketch') || fn.startsWith('sketch_');
+      attachments.push({ kind: isSketch ? 'sketch' : 'image', url: src, fileName: fn, name: isSketch ? '手绘涂鸦' : fn });
+    });
+    $$('.att-card', t.content).forEach(card => {
+      const ext = (card.getAttribute('data-ext') || '').toLowerCase();
+      attachments.push({
+        kind: ext === 'pdf' ? 'pdf' : 'file',
+        url: card.getAttribute('data-url') || '',
+        fileName: card.getAttribute('data-file') || '',
+        name: card.getAttribute('data-name') || '附件',
+        size: Number(card.getAttribute('data-size')) || 0,
+        ext,
+      });
+    });
+    $$('.link-card', t.content).forEach(lc => {
+      const u = lc.getAttribute('data-url') || '';
+      if (u) attachments.push({
+        kind: 'link',
+        url: u,
+        name: lc.getAttribute('data-title') || u,
+        desc: lc.getAttribute('data-desc') || '',
+        host: lc.getAttribute('data-host') || '',
+      });
+    });
+    $$('a[href]', t.content).forEach(a => {
+      const href = a.getAttribute('href') || '';
+      if (/^https?:\/\//i.test(href)) {
+        attachments.push({ kind: 'link', url: href, name: a.textContent.trim() || href, desc: '', host: '' });
+      }
+    });
+
     const firstImg = $('img', t.content);
-    const hasAttachment = !!firstImg || !!$('table', t.content);
+    const hasAttachment = attachments.length > 0 || !!$('table', t.content);
     const thumb = firstImg ? (firstImg.getAttribute('src') || null) : null;
     return {
       title: tp.title || '新备忘录',
       preview: tp.preview || '无附加文本',
       plain: text,
       tags,
+      attachments,
       hasChecklist,
       hasUnchecked,
       hasAttachment,
@@ -375,6 +447,8 @@ const Store = (function () {
     note.preview = '已锁定';
     note.plain = note.title;
     note.tags = [];
+    note.attachments = [];
+    note.history = [];
     note.thumb = null;
     sessionHtml.set(note.id, html);
     await persistNow();
@@ -391,14 +465,40 @@ const Store = (function () {
     await persistNow();
   }
 
+  const MAX_HISTORY = 10;
+  const SNAPSHOT_INTERVAL = 3 * 60 * 1000; // 3 分钟自动记录一个历史版本点
+
+  function maybePushHistory(note, prevHtml, newHtml, force) {
+    if (!note || note.locked || !prevHtml || prevHtml === newHtml) return;
+    const prevTxt = htmlToText(prevHtml).trim();
+    if (!prevTxt) return;
+    note.history = Array.isArray(note.history) ? note.history : [];
+    const last = note.history[0];
+    if (last && last.html === prevHtml) return;
+    const now = Date.now();
+    const diffLen = Math.abs((newHtml || '').length - prevHtml.length);
+    if (!force && last && (now - last.ts) < SNAPSHOT_INTERVAL && diffLen < 120) return;
+    note.history.unshift({
+      ts: note.modified || now,
+      html: prevHtml,
+      chars: prevTxt.replace(/\s/g, '').length,
+    });
+    if (note.history.length > MAX_HISTORY) note.history.length = MAX_HISTORY;
+  }
+
   async function updateNoteHtml(note, html, touchTime) {
     const meta = analyzeHtml(html);
+    if (!note.locked && note.html) {
+      maybePushHistory(note, note.html, html, false);
+    }
     if (touchTime !== false) note.modified = Date.now();
     if (note.locked) {
       note.title = meta.title;
       note.preview = '已锁定';
       note.plain = meta.title;
       note.tags = [];
+      note.attachments = [];
+      note.history = [];
       note.thumb = null;
       note.hasChecklist = meta.hasChecklist;
       note.hasUnchecked = meta.hasUnchecked;
@@ -410,6 +510,90 @@ const Store = (function () {
       Object.assign(note, meta);
     }
     saveDebounced();
+  }
+
+  function restoreNoteHistory(note, snapHtml) {
+    if (!note || note.locked || !snapHtml) return;
+    maybePushHistory(note, note.html, snapHtml, true);
+    note.html = snapHtml;
+    note.modified = Date.now();
+    Object.assign(note, analyzeHtml(snapHtml));
+    saveDebounced();
+  }
+
+  function allAttachments() {
+    const list = [];
+    for (const n of data.notes) {
+      if (n.deletedAt || n.locked) continue;
+      const atts = Array.isArray(n.attachments) ? n.attachments : analyzeHtml(n.html || '').attachments;
+      n.attachments = atts;
+      for (const a of atts) {
+        list.push(Object.assign({ noteId: n.id, noteTitle: n.title || '新备忘录', modified: n.modified }, a));
+      }
+    }
+    return list;
+  }
+
+  function ensureFolderPath(chain, fallbackFolderId) {
+    if (!Array.isArray(chain) || !chain.length) {
+      return (fallbackFolderId && data.folders.some(f => f.id === fallbackFolderId)) ? fallbackFolderId : 'notes';
+    }
+    let parentId = null;
+    for (const rawName of chain) {
+      const name = String(rawName || '').trim();
+      if (!name) continue;
+      let existing = data.folders.find(f => !f.system && f.parentId === parentId && f.name.toLowerCase() === name.toLowerCase());
+      if (!existing) {
+        existing = { id: 'f_' + uid(), name, parentId, system: false, sortBy: null, sortDir: null, collapsed: false };
+        data.folders.push(existing);
+      }
+      parentId = existing.id;
+    }
+    return parentId || 'notes';
+  }
+
+  function buildAttachmentCardHtml(att) {
+    const ext = String(att.ext || '').toLowerCase();
+    const isImg = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'].includes(ext);
+    if (isImg) {
+      return '<div><img src="' + esc(att.url) + '" data-file="' + esc(att.fileName) + '" class="img-md"></div>';
+    }
+    return '<div class="att-card" contenteditable="false" data-file="' + esc(att.fileName) + '" data-url="' + esc(att.url) + '" data-name="' + esc(att.origName || att.fileName) + '" data-size="' + esc(att.size || 0) + '" data-ext="' + esc(ext) + '"></div>';
+  }
+
+  function importParsedNotes(items, defaultFolderId) {
+    if (!Array.isArray(items) || !items.length) return [];
+    const created = [];
+    for (const it of items) {
+      const folderId = ensureFolderPath(it.folders, defaultFolderId);
+      let html = '';
+      if (it.format === 'html') html = sanitizeHtml(it.content || '');
+      else if (it.format === 'md') html = markdownToHtml(it.content || '');
+      else html = textToHtml(it.content || '');
+
+      if (!html.trim() && it.name) {
+        html = '<h1>' + esc(it.name) + '</h1>';
+      } else if (it.name && htmlToText(html).trim().split('\n')[0] !== it.name && it.format === 'html' && !/^<h[1-3]/i.test(html.trim())) {
+        html = '<h1>' + esc(it.name) + '</h1>' + html;
+      }
+
+      if (Array.isArray(it.extraAttachments) && it.extraAttachments.length) {
+        html += it.extraAttachments.map(buildAttachmentCardHtml).join('');
+      }
+
+      const n = buildNoteFromHtml({
+        id: uid(),
+        folderId,
+        html: html || '<h1>' + esc(it.name || '导入备忘录') + '</h1>',
+        paper: data.settings.defaultPaper || 'none',
+        created: Number(it.created) || Date.now(),
+        modified: Number(it.modified) || Date.now(),
+      });
+      data.notes.unshift(n);
+      created.push(n);
+    }
+    saveDebounced();
+    return created;
   }
 
   /* ---------------- 笔记与文件夹操作 ---------------- */
@@ -672,6 +856,10 @@ const Store = (function () {
     allTags,
     renameTagEverywhere,
     removeTagEverywhere,
+    restoreNoteHistory,
+    allAttachments,
+    buildAttachmentCardHtml,
+    importParsedNotes,
     // Lock APIs
     hasPassword,
     isUnlockedSession,
