@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.0.8] - 2026-12-06
+
+- Give the Windows tray menu a light background in both app themes. Quick Note shows the active keyboard shortcut. Windows high contrast uses system colors.
+- Remove the blue outline around the note body while editing in light and dark themes. Keep visible keyboard focus on controls and in high contrast.
+
 ## [0.0.7] - 2026-12-06
 
 - Keep editor commands accessible from the More menu when resizing the window or widening the folder and note panes.

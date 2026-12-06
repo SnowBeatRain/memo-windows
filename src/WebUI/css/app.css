@@ -837,7 +837,8 @@ button { background: none; border: none; padding: 0; cursor: pointer; }
 .settings-sheet > .modal-btns button { flex: 0 0 auto; min-width: 68px; height: 31px; padding-inline: 13px; }
 :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 .menu-item:focus-visible { outline-offset: -2px; }
-#notelist:focus-visible, .editor:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+#notelist:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+.editor:focus-visible { outline: none; }
 @media (max-width: 600px) {
   .modal.settings-sheet { height: 470px; max-width: calc(100vw - 16px); }
   .settings-layout { display: flex; flex-direction: column; }
@@ -857,7 +858,8 @@ button { background: none; border: none; padding: 0; cursor: pointer; }
   .app.gallery-grid #listpane { width: auto; }
 }
 @media (forced-colors: active) {
-  :focus-visible, #notelist:focus-visible, .editor:focus-visible,
+  .editor:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
+  :focus-visible, #notelist:focus-visible,
   .theme-choice input:focus-visible + .theme-sample { outline-color: Highlight; }
   .theme-choice input:checked + .theme-sample, .settings-tabs button[aria-selected="true"] { outline: 2px solid Highlight; }
   .note-item.sel, .gcard.sel, .sb-row.active, .hist-item.active,
