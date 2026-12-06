@@ -25,13 +25,13 @@
 
   <section id="listpane">
     <div class="pane-toolbar list-toolbar">
-      <button class="tb-btn" id="btn-sidebar2" data-tip="显示文件夹 (Ctrl+Alt+S)"></button>
-      <div class="seg" id="view-seg">
-        <button data-view="list" data-tip="以列表显示 (Ctrl+1)"></button>
-        <button data-view="gallery" data-tip="以画廊显示 (Ctrl+2)"></button>
+      <button class="tb-btn" id="btn-sidebar2" aria-label="显示文件夹" data-tip="显示文件夹 (Ctrl+Alt+S)"></button>
+      <div class="seg" id="view-seg" role="group" aria-label="笔记显示方式">
+        <button data-view="list" aria-label="以列表显示" data-tip="以列表显示 (Ctrl+1)"></button>
+        <button data-view="gallery" aria-label="以画廊显示" data-tip="以画廊显示 (Ctrl+2)"></button>
       </div>
       <div class="flex1"></div>
-      <button class="tb-btn" id="btn-delete" data-tip="删除 (Delete)"></button>
+      <button class="tb-btn" id="btn-delete" aria-label="删除" data-tip="删除 (Delete)"></button>
       <button class="tb-btn" id="btn-list-more" aria-label="列表显示选项" data-tip="显示选项"></button>
     </div>
     <div class="list-head">
@@ -44,8 +44,8 @@
     <div class="search-wrap">
       <div class="search">
         <span class="search-ic"></span>
-        <input id="search" type="text" placeholder="搜索" autocomplete="off" spellcheck="false">
-        <button id="search-clear" class="search-clear" hidden></button>
+        <input id="search" aria-label="搜索备忘录" type="text" placeholder="搜索" autocomplete="off" spellcheck="false">
+        <button id="search-clear" aria-label="清除搜索文字" class="search-clear" hidden></button>
       </div>
     </div>
     <div id="notelist" tabindex="0"></div>
@@ -54,27 +54,29 @@
 
   <main id="editorpane">
     <div class="pane-toolbar editor-toolbar">
-      <button class="tb-btn" id="btn-back" data-tip="返回画廊" hidden></button>
-      <button class="tb-btn" id="btn-undo" type="button" aria-label="撤销编辑" aria-keyshortcuts="Control+Z" data-tip="撤销编辑 (Ctrl+Z)" disabled></button>
-      <button class="tb-btn" id="btn-redo" type="button" aria-label="重做编辑" aria-keyshortcuts="Control+Y Control+Shift+Z" data-tip="重做编辑 (Ctrl+Y / Ctrl+Shift+Z)" disabled></button>
-      <div class="tb-sep"></div>
-      <button class="tb-btn" id="btn-format" data-tip="格式"></button>
-      <button class="tb-btn" id="btn-checklist" data-tip="清单 (Ctrl+Shift+L)"></button>
-      <button class="tb-btn" id="btn-table" data-tip="表格 (Ctrl+Alt+T)"></button>
-      <button class="tb-btn" id="btn-image" data-tip="插入图片"></button>
-      <button class="tb-btn" id="btn-attach" data-tip="插入 PDF 或文件附件"></button>
-      <button class="tb-btn" id="btn-sketch" data-tip="手绘涂鸦画板"></button>
-      <div class="flex1"></div>
-      <button class="tb-btn" id="btn-lock" data-tip="锁定"></button>
-      <button class="tb-btn" id="btn-share" data-tip="共享与导出"></button>
-      <button class="tb-btn" id="btn-more" data-tip="更多"></button>
+      <button class="tb-btn" id="btn-back" aria-label="返回画廊" data-tip="返回画廊" hidden></button>
+      <div class="editor-actions">
+        <button class="tb-btn" id="btn-undo" data-tool-icon="undo" type="button" aria-label="撤销编辑" aria-keyshortcuts="Control+Z" data-tip="撤销编辑 (Ctrl+Z)" disabled></button>
+        <button class="tb-btn" id="btn-redo" data-tool-icon="redo" type="button" aria-label="重做编辑" aria-keyshortcuts="Control+Y Control+Shift+Z" data-tip="重做编辑 (Ctrl+Y / Ctrl+Shift+Z)" disabled></button>
+        <div class="tb-sep"></div>
+        <button class="tb-btn" id="btn-format" data-tool-icon="format" aria-label="格式" data-tip="格式"></button>
+        <button class="tb-btn" id="btn-checklist" data-tool-icon="checklist" aria-label="清单" data-tip="清单 (Ctrl+Shift+L)"></button>
+        <button class="tb-btn" id="btn-table" data-tool-icon="table" aria-label="表格" data-tip="表格 (Ctrl+Alt+T)"></button>
+        <button class="tb-btn" id="btn-image" data-tool-icon="image" aria-label="插入图片" data-tip="插入图片"></button>
+        <button class="tb-btn" id="btn-attach" data-tool-icon="paperclip" aria-label="插入 PDF 或文件附件" data-tip="插入 PDF 或文件附件"></button>
+        <button class="tb-btn" id="btn-sketch" data-tool-icon="sketch" aria-label="手绘涂鸦画板" data-tip="手绘涂鸦画板"></button>
+        <div class="flex1"></div>
+        <button class="tb-btn" id="btn-lock" data-tool-icon="lock" aria-haspopup="menu" aria-label="笔记锁定选项" data-tip="笔记锁定选项"></button>
+        <button class="tb-btn" id="btn-share" data-tool-icon="share" aria-haspopup="menu" aria-label="共享与导出" data-tip="共享与导出"></button>
+        <button class="tb-btn" id="btn-more" aria-haspopup="menu" aria-label="更多" data-tip="更多"></button>
+      </div>
     </div>
     <div id="findbar" class="findbar" hidden>
       <div class="find-row">
         <div class="search small"><span class="search-ic"></span><input id="find-input" placeholder="在备忘录中查找" spellcheck="false"></div>
         <span id="find-count" class="muted find-count"></span>
-        <button class="tb-btn small" id="find-prev" data-tip="上一个 (Shift+Enter)"></button>
-        <button class="tb-btn small" id="find-next" data-tip="下一个 (Enter)"></button>
+        <button class="tb-btn small" id="find-prev" aria-label="上一个" data-tip="上一个 (Shift+Enter)"></button>
+        <button class="tb-btn small" id="find-next" aria-label="下一个" data-tip="下一个 (Enter)"></button>
         <button class="link-btn" id="find-toggle-replace">替换</button>
         <button class="link-btn strong" id="find-done">完成</button>
       </div>
@@ -125,12 +127,12 @@
 
   <section id="attpane" class="attpane" hidden>
     <div class="pane-toolbar att-toolbar">
-      <button class="tb-btn" id="btn-sidebar3" data-tip="显示文件夹" hidden></button>
+      <button class="tb-btn" id="btn-sidebar3" aria-label="显示文件夹" data-tip="显示文件夹" hidden></button>
       <div class="att-title">附件浏览</div>
-      <div class="seg att-tabs" id="att-tabs">
-        <button data-tab="media" class="active">照片与涂鸦</button>
-        <button data-tab="docs">PDF 与文件</button>
-        <button data-tab="links">网页链接</button>
+      <div class="seg att-tabs" id="att-tabs" role="group" aria-label="附件类型">
+        <button data-tab="media" aria-pressed="true" class="active">照片与涂鸦</button>
+        <button data-tab="docs" aria-pressed="false">PDF 与文件</button>
+        <button data-tab="links" aria-pressed="false">网页链接</button>
       </div>
       <div class="flex1"></div>
       <div class="search small"><span class="search-ic" id="att-search-ic"></span><input id="att-search" placeholder="筛选附件或来源备忘录" spellcheck="false"></div>
@@ -141,7 +143,7 @@
 <div id="popover-layer"></div>
 <div id="modal-layer"></div>
 <div id="tooltip" class="tooltip" hidden></div>
-<div id="toast" class="toast" hidden></div>
+<div id="toast" class="toast" role="status" hidden></div>
 <script src="js/util.js"></script>
 <script src="js/store.js"></script>
 <script src="js/folder-media.js"></script>

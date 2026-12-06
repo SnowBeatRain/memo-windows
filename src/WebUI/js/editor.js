@@ -1236,6 +1236,7 @@ const Editor = (function () {
   /* ---------------- 格式面板（Aa 弹出框） ---------------- */
   function openFormatPopover(btn) {
     if (readOnly || !currentNote) return;
+    const keyboardOpen = document.activeElement === btn && btn.matches(':focus-visible');
     const st = getCurrentFormatState();
     const box = h('div', { class: 'fmt-pop' });
 
@@ -1291,6 +1292,13 @@ const Editor = (function () {
 
     box.append(stylesRow, inlineRow, hlRow, listRow, extraRow);
     UI.popover(box, btn);
+    box.addEventListener('keydown', e => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      UI.closeMenus();
+      btn.focus();
+    });
+    if (keyboardOpen) stylesRow.querySelector('button').focus();
   }
 
   /* ---------------- 添加链接对话框（网址 / 备忘录 / 本篇章节） ---------------- */
@@ -1956,7 +1964,7 @@ const Editor = (function () {
     }
     if (!readOnly) {
       items.push(
-        { label: '段落与文字格式…', icon: 'format', action: () => openFormatPopover($('#btn-format')) },
+        { label: '段落与文字格式…', icon: 'format', action: () => $('#btn-format').click() },
         { label: '添加链接…', icon: 'link', shortcut: 'Ctrl+K', action: () => openAddLinkDialog() },
         { label: '插入清单', icon: 'checklist', shortcut: 'Ctrl+Shift+L', action: () => toggleList('checklist') },
         { label: '插入表格', icon: 'table', action: () => insertTable(2, 2) },

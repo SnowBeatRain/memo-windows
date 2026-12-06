@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.0.7] - 2026-12-06
+
+- Keep editor commands accessible from the More menu when resizing the window or widening the folder and note panes.
+- Render the visible portion of large note lists and galleries so searches with thousands of matches remain responsive.
+- Match all or any selected tags and save that combination as a Smart Folder. Global search now works from the gallery and attachment browser.
+- Keep keyboard navigation and range selection in the same order as the pinned notes on screen. Improve toolbar labels, keyboard focus and contrast in light and dark themes.
+- Wait for pending attachments and encrypted edits before confirming a manual save. Protected note contents are excluded from search previews and attachment or checklist filters.
+
 ## [0.0.6] - 2026-12-06
 
 - Reorganized the folder sidebar into scrollable groups with Recently Deleted pinned at the bottom. New Folder is beside the sidebar title, and New Note is in the note list.

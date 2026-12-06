@@ -71,7 +71,8 @@ const ICON_PATHS = {
   pin: '<path d="M9 3.8h6l-.9 5.6 3.4 3.3v1.6H6.5v-1.6l3.4-3.3z"/><path d="M12 14.3v6.2"/>',
   pinOff: '<path d="M9 3.8h6l-.9 5.6 3.4 3.3v1.6H6.5v-1.6l3.4-3.3z"/><path d="M12 14.3v6.2M4 4l16 16"/>',
   hash: '<path d="M5 9h15M4 15h15M10.5 3.5l-2 17M15.5 3.5l-2 17"/>',
-  gear: '<circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.6M12 18.6v2.6M2.8 12h2.6M18.6 12h2.6M5.5 5.5l1.8 1.8M16.7 16.7l1.8 1.8M5.5 18.5l1.8-1.8M16.7 7.3l1.8-1.8"/>',
+  gear: '<path d="M10.4 4.9l.3-2.5h2.6l.3 2.5 2.2 1 2-1.6 1.9 1.9-1.6 2 1 2.2 2.5.3v2.6l-2.5.3-1 2.2 1.6 2-1.9 1.9-2-1.6-2.2 1-.3 2.5h-2.6l-.3-2.5-2.2-1-2 1.6-1.9-1.9 1.6-2-1-2.2-2.5-.3v-2.6l2.5-.3 1-2.2-1.6-2 1.9-1.9 2 1.6z"/><circle cx="12" cy="12" r="3.2"/>',
+  appearance: '<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor" stroke="none"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   folderPlus: '<path d="M3 7.2A2.2 2.2 0 0 1 5.2 5h3.9l2 2.2h7.7A2.2 2.2 0 0 1 21 9.4v8.4a2.2 2.2 0 0 1-2.2 2.2H5.2A2.2 2.2 0 0 1 3 17.8z"/><path d="M12 10.5v6M9 13.5h6"/>',
   recover: '<path d="M9 14.5L4 9.5l5-5"/><path d="M4 9.5h10.5a5.5 5.5 0 0 1 0 11H12"/>',
@@ -593,20 +594,32 @@ const UI = (function () {
       if (it.sep) { el.appendChild(h('div', { class: 'menu-sep' })); return; }
       if (it.header) { el.appendChild(h('div', { class: 'menu-header', text: it.header })); return; }
       if (it.custom) { el.appendChild(it.custom); return; }
-      const row = h('div', { class: 'menu-item' + (it.disabled ? ' disabled' : '') + (it.danger ? ' danger' : '') + (it.submenu ? ' has-sub' : '') });
+      const row = h('div', {
+        class: 'menu-item' + (it.disabled ? ' disabled' : '') + (it.danger ? ' danger' : '') + (it.submenu ? ' has-sub' : ''),
+        role: it.checked != null ? 'menuitemcheckbox' : 'menuitem', tabindex: '-1',
+        'aria-checked': it.checked != null ? String(it.checked) : null, 'aria-disabled': it.disabled ? 'true' : null,
+        'aria-haspopup': it.submenu ? 'menu' : null,
+      });
       if (anyIcon) row.appendChild(h('span', { class: 'mi-icon', html: it.checked ? icon('check') : (it.icon ? icon(it.icon) : '') }));
       row.appendChild(h('span', { class: 'mi-label' + (it.labelCls ? ' ' + it.labelCls : ''), text: it.label }));
       if (it.shortcut) row.appendChild(h('span', { class: 'mi-short', text: it.shortcut }));
       if (it.submenu) row.appendChild(h('span', { class: 'mi-sub', html: icon('chevR') }));
       if (!it.disabled) {
         if (it.submenu) {
-          const openSub = () => {
+          const openSub = (focusFirst) => {
             const rr = row.getBoundingClientRect();
             const sub = typeof it.submenu === 'function' ? it.submenu() : it.submenu;
-            menu(sub, rr.right - 4, rr.top - 6, { depth: depth + 1, flipX: rr.left + 4 });
+            const subMenu = menu(sub, rr.right - 4, rr.top - 6, {
+              depth: depth + 1, flipX: rr.left + 4, trigger: opts.trigger, parentRow: row,
+            });
+            if (focusFirst) {
+              const first = subMenu.querySelector('.menu-item:not(.disabled)');
+              if (first) first.focus();
+            }
           };
-          row.addEventListener('mouseenter', openSub);
-          row.addEventListener('click', openSub);
+          row._openSub = openSub;
+          row.addEventListener('mouseenter', () => openSub(false));
+          row.addEventListener('click', () => openSub(false));
         } else {
           row.addEventListener('mouseenter', () => closeMenus(depth + 1));
           row.addEventListener('click', (e) => { e.stopPropagation(); closeMenus(0); if (it.action) it.action(); });
@@ -615,6 +628,33 @@ const UI = (function () {
       el.appendChild(row);
     });
     el.addEventListener('mousedown', e => e.preventDefault());
+    el.addEventListener('keydown', (e) => {
+      const current = e.target.closest('.menu-item');
+      if (!current || current.parentElement !== el) return;
+      const rows = Array.from(el.children).filter(row => row.matches('.menu-item:not(.disabled)'));
+      const index = rows.indexOf(current);
+      let next = null;
+      if (e.key === 'ArrowDown') next = rows[(index + 1) % rows.length];
+      else if (e.key === 'ArrowUp') next = rows[(index - 1 + rows.length) % rows.length];
+      else if (e.key === 'Home') next = rows[0];
+      else if (e.key === 'End') next = rows[rows.length - 1];
+      else if (e.key === 'ArrowRight' && current._openSub) current._openSub(true);
+      else if (e.key === 'ArrowLeft' && opts.parentRow) {
+        closeMenus(depth);
+        opts.parentRow.focus();
+      } else if ((e.key === 'Enter' || e.key === ' ') && current._openSub) current._openSub(true);
+      else if (e.key === 'Enter' || e.key === ' ') {
+        if (opts.trigger instanceof HTMLElement && opts.trigger.isConnected) opts.trigger.focus();
+        current.click();
+      } else if (e.key === 'Escape' || e.key === 'Tab') {
+        closeMenus(0);
+        if (opts.trigger instanceof HTMLElement && opts.trigger.isConnected) opts.trigger.focus();
+        if (e.key === 'Tab') return;
+      } else return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (next) next.focus();
+    });
     $('#popover-layer').appendChild(el);
     placeAt(el, x, y, opts);
     openMenus.push({ el, onClose: opts.onClose });
@@ -623,9 +663,14 @@ const UI = (function () {
 
   function menuFor(btn, items, opts) {
     const r = btn.getBoundingClientRect();
-    opts = Object.assign({ flipY: r.top - 4 }, opts || {});
-    if (opts.alignRight) return menu(items, r.right, r.bottom + 4, opts);
-    return menu(items, r.left, r.bottom + 4, opts);
+    const keyboardOpen = btn instanceof HTMLElement && btn === document.activeElement && btn.matches(':focus-visible');
+    opts = Object.assign({ flipY: r.top - 4, trigger: btn }, opts || {});
+    const el = opts.alignRight ? menu(items, r.right, r.bottom + 4, opts) : menu(items, r.left, r.bottom + 4, opts);
+    if (keyboardOpen) {
+      const first = el.querySelector('.menu-item:not(.disabled)');
+      if (first) first.focus();
+    }
+    return el;
   }
 
   // 自由内容的弹出面板

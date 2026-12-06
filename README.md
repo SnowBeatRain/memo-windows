@@ -30,11 +30,14 @@
 
 在左栏「文件夹」标题旁新建文件夹，在笔记列表顶部新建笔记。「最近删除」固定在左栏底部，可以将笔记拖入，也可以在其中恢复到原文件夹。
 
-给笔记加上 `#设计`、`#待读` 等标签，在侧栏点选多个标签就能找到同时匹配的笔记，也可以在「附件浏览」中集中查看所有照片涂鸦、PDF 文件与网页链接并一键定位原笔记。需要经常查看的内容可以建成智能文件夹，误删的笔记可在「最近删除」中保留 30 天，未加锁笔记还支持查看与恢复最近的历史版本。
+给笔记加上 `#设计`、`#待读` 等标签后，在侧栏选中两个标签，即可切换「匹配全部」或「匹配任一」。右键选中的标签，选择「用标签创建智能文件夹」，就能保存这组筛选条件，笔记仍保存在原文件夹。
+
+「附件浏览」集中显示照片、涂鸦、PDF 文件与网页链接，点击即可定位原笔记。「最近删除」保留误删的笔记 30 天，未加锁笔记还可以查看和恢复最近的历史版本。
 
 | 常用操作 | 快捷键 |
 | --- | --- |
 | 新建笔记 | `Ctrl + N` |
+| 立即保存并查看结果 | `Ctrl + S` |
 | 撤销当前笔记的编辑 | `Ctrl + Z` |
 | 重做当前笔记的编辑 | `Ctrl + Y` / `Ctrl + Shift + Z` |
 | 全局搜索 | `Ctrl + Shift + F` |
@@ -69,10 +72,10 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-installer.ps1
 
 开发版支持 `-Run -DevTools`，可打开 WebView2 开发者工具。版本号来自 [VERSION](VERSION)，调整版本可使用 [bump-version.ps1](scripts/bump-version.ps1)。推送 `v*` 标签会触发 [GitHub 发布流程](.github/workflows/build.yml)。
 
-静默安装时可以分别指定程序和数据目录。以下示例适用于 v0.0.6。
+静默安装时可以分别指定程序和数据目录。以下示例适用于 v0.0.7。
 
 ```powershell
-.\dist\Memo-Windows-Setup-v0.0.6.exe /S "/INSTALLDIR=D:\Apps\备忘录" "/DATADIR=D:\MemoData" /NOLAUNCH
+.\dist\Memo-Windows-Setup-v0.0.7.exe /S "/INSTALLDIR=D:\Apps\备忘录" "/DATADIR=D:\MemoData" /NOLAUNCH
 ```
 
 </details>

@@ -669,6 +669,9 @@ const Store = (function () {
     note.html = '';
     note.preview = '已锁定';
     note.plain = note.title;
+    note.hasChecklist = false;
+    note.hasUnchecked = false;
+    note.hasAttachment = false;
     note.tags = [];
     note.attachments = [];
     note.history = [];
@@ -737,9 +740,9 @@ const Store = (function () {
       note.attachments = [];
       note.history = [];
       note.thumb = null;
-      note.hasChecklist = meta.hasChecklist;
-      note.hasUnchecked = meta.hasUnchecked;
-      note.hasAttachment = meta.hasAttachment;
+      note.hasChecklist = false;
+      note.hasUnchecked = false;
+      note.hasAttachment = false;
       sessionHtml.set(note.id, html);
       await encryptEdit(note, html);
     } else {
@@ -756,6 +759,16 @@ const Store = (function () {
     note.modified = Date.now();
     Object.assign(note, analyzeHtml(snapHtml));
     saveDebounced();
+  }
+
+  function attachmentCount() {
+    let count = 0;
+    for (const note of data.notes) {
+      if (note.deletedAt || note.locked) continue;
+      if (!Array.isArray(note.attachments)) note.attachments = analyzeHtml(note.html || '').attachments;
+      count += note.attachments.length;
+    }
+    return count;
   }
 
   function allAttachments() {
@@ -972,6 +985,7 @@ const Store = (function () {
     const now = Date.now();
     switch (r.field) {
       case 'tag':
+        if (note.locked) return false;
         if (r.op === 'any_tag') return note.tags && note.tags.length > 0;
         if (r.op === 'no_tag') return !note.tags || note.tags.length === 0;
         if (r.op === 'is') return (note.tags || []).includes(String(r.value || '').toLowerCase().replace(/^#/, ''));
@@ -988,12 +1002,14 @@ const Store = (function () {
         return r.op === 'older' ? !within : within;
       }
       case 'checklist':
+        if (note.locked) return false;
         if (r.op === 'has') return !!note.hasChecklist;
         if (r.op === 'unchecked') return !!note.hasChecklist && !!note.hasUnchecked;
         if (r.op === 'checked_only') return !!note.hasChecklist && !note.hasUnchecked;
         if (r.op === 'none') return !note.hasChecklist;
         return true;
       case 'attachment':
+        if (note.locked) return false;
         return r.op === 'none' ? !note.hasAttachment : !!note.hasAttachment;
       case 'pinned':
         return r.op === 'no' ? !note.pinned : !!note.pinned;
@@ -1004,7 +1020,7 @@ const Store = (function () {
       case 'text': {
         const kw = String(r.value || '').trim().toLowerCase();
         if (!kw) return true;
-        const has = (note.plain || '').toLowerCase().includes(kw);
+        const has = ((note.locked ? note.title : note.plain) || '').toLowerCase().includes(kw);
         return r.op === 'not' ? !has : has;
       }
       default: return true;
@@ -1119,6 +1135,7 @@ const Store = (function () {
     removeTagEverywhere,
     restoreNoteHistory,
     allAttachments,
+    attachmentCount,
     buildAttachmentCardHtml,
     importParsedNotes,
     // Lock APIs

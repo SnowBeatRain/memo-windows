@@ -8,9 +8,11 @@ const App = (function () {
   let selectedIds = new Set();
   let activeNoteId = null;
   let lastClickedId = null;
+  let rangeEndId = null;
   let galleryEditing = false; // 画廊视图下是否正在打开某篇编辑
   let searchQuery = '';
   let searchQuickFilter = null; // 'pinned' | 'locked' | 'checklist' | 'attachment'
+  let resultWindow = null;
   let showCreatedDate = false;
   let dragPayload = null; // { type: 'notes'|'folder', ids?: string[], folderId?: string }
   let attTab = 'media';
@@ -104,16 +106,9 @@ const App = (function () {
 
     $('#btn-back').innerHTML = icon('chevL');
     $('#btn-compose').innerHTML = icon('compose');
-    $('#btn-undo').innerHTML = icon('undo');
-    $('#btn-redo').innerHTML = icon('redo');
-    $('#btn-format').innerHTML = icon('format');
-    $('#btn-checklist').innerHTML = icon('checklist');
-    $('#btn-table').innerHTML = icon('table');
-    $('#btn-image').innerHTML = icon('image');
-    $('#btn-attach').innerHTML = icon('paperclip');
-    $('#btn-sketch').innerHTML = icon('sketch');
-    $('#btn-lock').innerHTML = icon('lock');
-    $('#btn-share').innerHTML = icon('share');
+    for (const button of $$('.editor-actions [data-tool-icon]')) {
+      button.innerHTML = icon(button.dataset.toolIcon);
+    }
     $('#btn-more').innerHTML = icon('more');
 
     $('#btn-new-folder').innerHTML = icon('folderPlus');
@@ -170,6 +165,7 @@ const App = (function () {
       if (Store.settings.viewMode === 'gallery') galleryEditing = true;
       updateViewModeClasses();
       renderAll(false);
+      if (Store.settings.viewMode !== 'gallery') revealNoteRow(note);
     } else {
       renderAll(false);
       UI.toast('已保存快速备忘录');
@@ -180,7 +176,11 @@ const App = (function () {
   function updateViewModeClasses() {
     const vm = Store.settings.viewMode || 'list';
     const isAtt = nav.kind === 'attachments';
-    $$('#view-seg button').forEach(b => b.classList.toggle('active', b.getAttribute('data-view') === vm));
+    $$('#view-seg button').forEach(b => {
+      const selected = b.getAttribute('data-view') === vm;
+      b.classList.toggle('active', selected);
+      b.setAttribute('aria-pressed', String(selected));
+    });
     const app = $('#app');
     app.classList.toggle('att-mode', isAtt);
     $('#attpane').hidden = !isAtt;
@@ -191,7 +191,7 @@ const App = (function () {
     const compose = $('#btn-compose');
     compose.disabled = nav.kind === 'trash';
     const composeBar = isAtt ? $('.att-toolbar') : editorOpen ? $('.editor-toolbar') : $('.list-head');
-    if (compose.parentElement !== composeBar) composeBar.insertBefore(compose, editorOpen ? $('#btn-undo') : null);
+    if (compose.parentElement !== composeBar) composeBar.insertBefore(compose, editorOpen ? $('.editor-actions') : null);
     const sidebarToggle = $('#btn-sidebar2');
     const toggleBar = editorOpen ? $('.editor-toolbar') : $('.list-toolbar');
     if (sidebarToggle.parentElement !== toggleBar) toggleBar.prepend(sidebarToggle);
@@ -205,7 +205,25 @@ const App = (function () {
     tree.innerHTML = '';
     const notes = Store.data.notes;
     const activeNotes = notes.filter(n => !n.deletedAt);
-    const trashCount = notes.filter(n => !!n.deletedAt).length;
+    const trashCount = notes.length - activeNotes.length;
+    const folderCounts = new Map();
+    const foldersById = new Map(Store.data.folders.map(f => [f.id, f]));
+    const childrenByParent = new Map();
+    for (const folder of Store.data.folders) {
+      const siblings = childrenByParent.get(folder.parentId) || [];
+      siblings.push(folder);
+      childrenByParent.set(folder.parentId, siblings);
+    }
+    for (const note of activeNotes) {
+      let folder = foldersById.get(note.folderId);
+      const seen = new Set();
+      while (folder && !seen.has(folder.id)) {
+        seen.add(folder.id);
+        folderCounts.set(folder.id, (folderCounts.get(folder.id) || 0) + 1);
+        folder = foldersById.get(folder.parentId);
+      }
+    }
+    const folderStats = { counts: folderCounts, children: childrenByParent };
 
     const library = h('div', { class: 'sb-group' });
     tree.appendChild(library);
@@ -217,7 +235,7 @@ const App = (function () {
       onclick: () => switchNav({ kind: 'all' }),
     }));
 
-    const attCount = Store.allAttachments().length;
+    const attCount = Store.attachmentCount();
     library.appendChild(makeSidebarRow({
       active: nav.kind === 'attachments',
       iconName: 'paperclip',
@@ -241,9 +259,9 @@ const App = (function () {
     const localFolders = h('div', { class: 'sb-group' });
     tree.appendChild(localFolders);
     const defaultFolder = Store.getFolder('notes');
-    if (defaultFolder) renderFolderSubtree(localFolders, defaultFolder, 0, activeNotes);
+    if (defaultFolder) renderFolderSubtree(localFolders, defaultFolder, 0, folderStats);
     const topUserFolders = Store.data.folders.filter(f => !f.system && !f.parentId);
-    topUserFolders.forEach(f => renderFolderSubtree(localFolders, f, 0, activeNotes));
+    topUserFolders.forEach(f => renderFolderSubtree(localFolders, f, 0, folderStats));
 
     // 智能文件夹
     if (Store.data.smartFolders.length) {
@@ -282,7 +300,19 @@ const App = (function () {
     // 标签浏览器
     const tags = Store.allTags();
     if (tags.length) {
-      tree.appendChild(h('div', { class: 'sb-sec-title' }, '标签'));
+      const heading = h('div', { class: 'sb-sec-title' }, '标签');
+      tree.appendChild(heading);
+      if (nav.kind === 'tags' && nav.tags.length > 1) {
+        const mode = h('select', { id: 'tag-match', 'aria-label': '标签匹配方式' },
+          h('option', { value: 'all', text: '匹配全部' }), h('option', { value: 'any', text: '匹配任一' }));
+        mode.value = nav.match || 'all';
+        mode.onchange = () => {
+          nav.match = mode.value;
+          renderAll(true);
+          $('#tag-match').focus();
+        };
+        heading.appendChild(mode);
+      }
       const cloud = h('div', { class: 'tag-cloud' });
       const allActive = nav.kind === 'tags' && (!nav.tags || nav.tags.length === 0);
       cloud.appendChild(h('button', {
@@ -298,6 +328,7 @@ const App = (function () {
           class: 'tag-chip' + (isSel ? ' active' : ''),
           text: '#' + tag,
           'data-tip': cnt + ' 个备忘录 · 右键管理标签',
+          'data-tag': tag,
           onclick: () => toggleTagFilter(tag),
           oncontextmenu: (e) => { e.preventDefault(); openTagContextMenu(tag, e.clientX, e.clientY); },
         });
@@ -307,20 +338,19 @@ const App = (function () {
     }
   }
 
-  function renderFolderSubtree(container, folder, depth, activeNotes) {
-    container.appendChild(makeFolderNode(folder, depth, activeNotes));
+  function renderFolderSubtree(container, folder, depth, folderStats) {
+    container.appendChild(makeFolderNode(folder, depth, folderStats));
     if (!folder.collapsed) {
-      const children = Store.data.folders.filter(c => c.parentId === folder.id);
-      children.forEach(ch => renderFolderSubtree(container, ch, depth + 1, activeNotes));
+      const children = folderStats.children.get(folder.id) || [];
+      children.forEach(ch => renderFolderSubtree(container, ch, depth + 1, folderStats));
     }
   }
 
-  function makeFolderNode(folder, depth, activeNotes) {
+  function makeFolderNode(folder, depth, folderStats) {
     const sealed = Store.isFolderSealed(folder.id);
     const secured = Store.isFolderProtected(folder.id);
-    const children = Store.data.folders.filter(c => c.parentId === folder.id);
-    const descIds = new Set(Store.descendantFolderIds(folder.id));
-    const cnt = activeNotes.filter(n => descIds.has(n.folderId)).length;
+    const children = folderStats.children.get(folder.id) || [];
+    const cnt = folderStats.counts.get(folder.id) || 0;
     return makeSidebarRow({
       active: nav.kind === 'folder' && nav.id === folder.id,
       depth,
@@ -414,30 +444,33 @@ const App = (function () {
     let cur = nav.kind === 'tags' ? (nav.tags || []).slice() : [];
     if (cur.includes(tag)) cur = cur.filter(t => t !== tag);
     else cur.push(tag);
-    nav = cur.length ? { kind: 'tags', tags: cur } : { kind: 'all' };
+    nav = cur.length ? { kind: 'tags', tags: cur, match: nav.match || 'all' } : { kind: 'all' };
     galleryEditing = false;
     updateViewModeClasses();
     renderAll(true);
+    const chip = $$('.tag-chip').find(button => button.dataset.tag === tag);
+    if (chip) chip.focus({ preventScroll: true });
   }
 
   /* ---------------- 笔记过滤、排序与列表/画廊渲染 ---------------- */
   function getFilteredNotes() {
     const q = searchQuery.trim().toLowerCase();
+    const folderIds = nav.kind === 'folder' ? new Set(Store.descendantFolderIds(nav.id)) : null;
+    const smartFolder = nav.kind === 'smart' ? Store.getSmartFolder(nav.id) : null;
     let list = Store.data.notes.filter(n => {
       if (nav.kind === 'trash') return !!n.deletedAt;
       if (n.deletedAt) return false;
       // 全局搜索时允许跨文件夹匹配（如果在特定文件夹中则按当前范围）
       if (nav.kind === 'folder') {
-        const ids = new Set(Store.descendantFolderIds(nav.id));
-        if (!ids.has(n.folderId)) return false;
+        if (!folderIds.has(n.folderId)) return false;
       } else if (nav.kind === 'smart') {
-        const sf = Store.getSmartFolder(nav.id);
-        if (!sf || !Store.matchSmartFolder(n, sf)) return false;
+        if (!smartFolder || !Store.matchSmartFolder(n, smartFolder)) return false;
       } else if (nav.kind === 'tags') {
         if (n.locked) return false;
         const tags = nav.tags || [];
         if (!tags.length) return n.tags && n.tags.length > 0;
-        if (!tags.every(t => (n.tags || []).includes(t))) return false;
+        const hasTag = t => (n.tags || []).includes(t);
+        return nav.match === 'any' ? tags.some(hasTag) : tags.every(hasTag);
       }
       return true;
     });
@@ -446,6 +479,7 @@ const App = (function () {
       list = list.filter(n => {
         if (searchQuickFilter === 'pinned') return !!n.pinned;
         if (searchQuickFilter === 'locked') return !!n.locked;
+        if (n.locked) return false;
         if (searchQuickFilter === 'checklist') return !!n.hasChecklist;
         if (searchQuickFilter === 'attachment') return !!n.hasAttachment;
         return true;
@@ -462,6 +496,7 @@ const App = (function () {
     const { sortBy, sortDir } = getActiveSort();
     const mul = sortDir === 'asc' ? 1 : -1;
     list.sort((a, b) => {
+      if (nav.kind !== 'trash' && !!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
       if (sortBy === 'title') return mul * (a.title || '').localeCompare(b.title || '', 'zh-CN');
       if (sortBy === 'created') return mul * (a.created - b.created);
       return mul * (a.modified - b.modified);
@@ -524,6 +559,11 @@ const App = (function () {
   function renderNoteList() {
     const box = $('#notelist');
     const list = getFilteredNotes();
+    const previousWindow = resultWindow;
+    const scrollTop = previousWindow && previousWindow.nav === nav &&
+      previousWindow.query === searchQuery && previousWindow.filter === searchQuickFilter &&
+      previousWindow.gallery === (Store.settings.viewMode === 'gallery') ? box.scrollTop : 0;
+    resultWindow = null;
     $('#list-title').textContent = getNavTitle();
     $('#list-count').textContent = list.length + ' 个备忘录';
 
@@ -545,20 +585,30 @@ const App = (function () {
     const { sortBy } = getActiveSort();
     const useDateGroups = Store.settings.groupByDate && sortBy !== 'title' && nav.kind !== 'trash';
     const isGallery = (Store.settings.viewMode === 'gallery');
+    const makeItem = isGallery ? makeGalleryCard : makeNoteRow;
+    if (list.length > 120) {
+      const showFolder = ['all', 'smart', 'tags'].includes(nav.kind) || !!searchQuery.trim();
+      resultWindow = {
+        box, list, nav, query: searchQuery, filter: searchQuickFilter, gallery: isGallery,
+        makeItem, groups: [], width: -1, columns: 1, gap: 0,
+        rowHeight: isGallery ? 196 : showFolder ? 78 : 64,
+      };
+      box.style.setProperty('--result-row-height', resultWindow.rowHeight + 'px');
+    }
 
     const renderGroup = (title, groupIcon, items) => {
       if (!items.length) return;
       if (title) {
         box.appendChild(h('div', { class: 'nl-group' }, groupIcon ? h('span', { html: icon(groupIcon) }) : null, title));
       }
-      if (isGallery) {
-        const grid = h('div', { class: 'gal-grid' });
-        items.forEach(n => grid.appendChild(makeGalleryCard(n, list)));
-        box.appendChild(grid);
+      const rows = h('div', { class: isGallery ? 'gal-grid' : '' });
+      if (resultWindow) {
+        const space = h('div', { class: 'result-space' }, rows);
+        resultWindow.groups.push({ items, space, rows, first: 0, end: 0 });
+        box.appendChild(space);
       } else {
-        const wrap = h('div');
-        items.forEach(n => wrap.appendChild(makeNoteRow(n, list)));
-        box.appendChild(wrap);
+        items.forEach(n => rows.appendChild(makeItem(n, list)));
+        box.appendChild(rows);
       }
     };
 
@@ -578,33 +628,102 @@ const App = (function () {
       renderGroup(pinned.length ? '备忘录' : null, null, others);
     }
 
+    if (resultWindow) updateResultWindow(scrollTop);
+    else if (previousWindow) box.scrollTop = 0;
     return list;
+  }
+
+  // Keep the full sorted result for selection and actions; mount only the nearby rows.
+  function updateResultWindow(restoreTop) {
+    const state = resultWindow;
+    if (!state || !state.box.clientWidth) return;
+    const { box, groups, rowHeight } = state;
+    if (state.width !== box.clientWidth) {
+      state.width = box.clientWidth;
+      if (state.gallery) {
+        const grid = getComputedStyle(groups[0].rows);
+        state.columns = grid.gridTemplateColumns.split(' ').length;
+        state.gap = parseFloat(grid.rowGap) || 0;
+      }
+      for (const group of groups) {
+        const lines = Math.ceil(group.items.length / state.columns);
+        group.space.style.height = (lines * (rowHeight + state.gap) - state.gap) + 'px';
+      }
+    }
+    if (typeof restoreTop === 'number') box.scrollTop = restoreTop;
+    const viewport = box.getBoundingClientRect();
+    const pitch = rowHeight + state.gap;
+    const starts = groups.map(group => group.space.getBoundingClientRect().top);
+    groups.forEach((group, i) => {
+      const lines = Math.ceil(group.items.length / state.columns);
+      const firstLine = Math.max(0, Math.min(lines, Math.floor((viewport.top - starts[i]) / pitch) - 3));
+      const endLine = Math.max(0, Math.min(lines, Math.ceil((viewport.bottom - starts[i]) / pitch) + 3));
+      const first = Math.min(group.items.length, firstLine * state.columns);
+      const end = Math.min(group.items.length, endLine * state.columns);
+      group.rows.style.top = (firstLine * pitch - (firstLine === lines ? state.gap : 0)) + 'px';
+      if (first === group.first && end === group.end) return;
+      // Leave overlapping nodes attached so that pointer and drag events keep their targets.
+      while (group.first < first && group.rows.firstChild) {
+        group.rows.firstChild.remove();
+        group.first++;
+      }
+      while (group.end > end && group.rows.lastChild) {
+        group.rows.lastChild.remove();
+        group.end--;
+      }
+      if (!group.rows.firstChild) group.first = group.end = first;
+      while (group.first > first) group.rows.prepend(state.makeItem(group.items[--group.first], state.list));
+      while (group.end < end) group.rows.appendChild(state.makeItem(group.items[group.end++], state.list));
+    });
+  }
+
+  function revealNoteRow(note) {
+    const selector = '#notelist [data-id="' + CSS.escape(note.id) + '"]';
+    let row = $(selector);
+    if (!row && resultWindow) {
+      const { box, groups, columns, rowHeight, gap } = resultWindow;
+      for (const group of groups) {
+        const index = group.items.indexOf(note);
+        if (index === -1) continue;
+        const offset = group.space.getBoundingClientRect().top - box.getBoundingClientRect().top;
+        updateResultWindow(box.scrollTop + offset + Math.floor(index / columns) * (rowHeight + gap));
+        row = $(selector);
+        break;
+      }
+    }
+    if (row) row.scrollIntoView({ block: 'nearest' });
   }
 
   function renderSearchQuickTokens() {
     let bar = $('#search-tokens');
-    const show = document.activeElement === $('#search') || !!searchQuickFilter || !!searchQuery;
+    const show = document.activeElement === $('#search') || (bar && bar.contains(document.activeElement)) ||
+      !!searchQuickFilter || !!searchQuery;
     if (!show) { if (bar) bar.remove(); return; }
     if (!bar) {
-      bar = h('div', { id: 'search-tokens', class: 'search-tokens' });
+      bar = h('div', { id: 'search-tokens', class: 'search-tokens', role: 'group', 'aria-label': '快速筛选' });
+      bar.addEventListener('focusout', () => setTimeout(renderSearchQuickTokens, 0));
       $('.search-wrap').after(bar);
+      [
+        { id: 'pinned', label: '置顶', ic: 'pin' },
+        { id: 'locked', label: '已锁定', ic: 'lock' },
+        { id: 'checklist', label: '清单', ic: 'checklist' },
+        { id: 'attachment', label: '附件与表格', ic: 'image' },
+      ].forEach(tok => {
+        bar.appendChild(h('button', {
+          type: 'button', class: 's-tok', 'data-filter': tok.id,
+          html: icon(tok.ic) + '<span>' + tok.label + '</span>',
+          onmousedown: e => e.preventDefault(),
+          onclick: () => {
+            searchQuickFilter = searchQuickFilter === tok.id ? null : tok.id;
+            renderAll(true);
+          },
+        }));
+      });
     }
-    bar.innerHTML = '';
-    [
-      { id: 'pinned', label: '置顶', ic: 'pin' },
-      { id: 'locked', label: '已锁定', ic: 'lock' },
-      { id: 'checklist', label: '清单', ic: 'checklist' },
-      { id: 'attachment', label: '附件与表格', ic: 'image' },
-    ].forEach(tok => {
-      bar.appendChild(h('button', {
-        class: 's-tok' + (searchQuickFilter === tok.id ? ' active' : ''),
-        html: icon(tok.ic) + '<span>' + tok.label + '</span>',
-        onmousedown: (e) => {
-          e.preventDefault();
-          searchQuickFilter = searchQuickFilter === tok.id ? null : tok.id;
-          renderAll(true);
-        },
-      }));
+    Array.from(bar.children).forEach(button => {
+      const selected = button.dataset.filter === searchQuickFilter;
+      button.classList.toggle('active', selected);
+      button.setAttribute('aria-pressed', String(selected));
     });
   }
 
@@ -704,6 +823,7 @@ const App = (function () {
 
   /* ---------------- 选择逻辑与右侧状态切换 ---------------- */
   function onNoteItemClick(e, note, visibleList) {
+    rangeEndId = note.id;
     if (e.shiftKey && lastClickedId) {
       const ids = visibleList.map(x => x.id);
       const a = ids.indexOf(lastClickedId), b = ids.indexOf(note.id);
@@ -832,13 +952,16 @@ const App = (function () {
     $('#btn-share').disabled = !single || lockedScreen;
     $('#btn-more').disabled = !single;
 
-    if (single && single.locked) {
-      $('#btn-lock').innerHTML = icon(Store.isUnlockedSession() ? 'unlock' : 'lock');
-      $('#btn-lock').classList.add('accent');
-    } else {
-      $('#btn-lock').innerHTML = icon('lock');
-      $('#btn-lock').classList.remove('accent');
-    }
+    const lockButton = $('#btn-lock');
+    const protectedNote = !!(single && single.locked);
+    const unlocked = protectedNote && Store.isUnlockedSession();
+    const lockLabel = unlocked ? '笔记已临时解锁，查看锁定选项' :
+      protectedNote ? '笔记已锁定，查看解锁选项' : '笔记锁定选项';
+    lockButton.dataset.toolIcon = unlocked ? 'unlock' : 'lock';
+    lockButton.innerHTML = icon(lockButton.dataset.toolIcon);
+    lockButton.classList.toggle('accent', protectedNote);
+    lockButton.setAttribute('aria-label', lockLabel);
+    lockButton.dataset.tip = lockLabel;
   }
 
   function renderAll(autoSelectFirst) {
@@ -853,6 +976,8 @@ const App = (function () {
     }
     renderSidebar();
     if (nav.kind === 'attachments') {
+      resultWindow = null;
+      $('#notelist').replaceChildren();
       ++editorSelectionGeneration;
       Editor.load(null, '', true);
       renderAttachmentsBrowser();
@@ -932,6 +1057,11 @@ const App = (function () {
       initHtml = '<' + tag + '><br></' + tag + '><div>' + nav.tags.map(t => '#' + esc(t)).join(' ') + '</div>';
     }
     const note = Store.createNote(targetFolder, initHtml);
+    const smart = nav.kind === 'smart' && Store.getSmartFolder(nav.id);
+    if ((smart && !Store.matchSmartFolder(note, smart)) || (nav.kind === 'tags' && !nav.tags.length)) {
+      nav = { kind: 'folder', id: note.folderId };
+      updateViewModeClasses();
+    }
     selectedIds = new Set([note.id]);
     activeNoteId = note.id;
     lastClickedId = note.id;
@@ -940,6 +1070,7 @@ const App = (function () {
       updateViewModeClasses();
     }
     renderAll(false);
+    if (Store.settings.viewMode !== 'gallery') revealNoteRow(note);
     setTimeout(() => {
       const firstBlk = $('#editor').firstElementChild;
       if (firstBlk) {
@@ -982,6 +1113,7 @@ const App = (function () {
     if (!n || n.deletedAt) { UI.toast('目标备忘录不存在或已删除'); return; }
     nav = { kind: 'all' };
     searchQuery = '';
+    searchQuickFilter = null;
     $('#search').value = '';
     $('#search-clear').hidden = true;
     selectedIds = new Set([n.id]);
@@ -990,6 +1122,7 @@ const App = (function () {
     if (Store.settings.viewMode === 'gallery') galleryEditing = true;
     updateViewModeClasses();
     renderAll(false);
+    if (Store.settings.viewMode !== 'gallery') revealNoteRow(n);
   }
 
   /* ---------------- 右键菜单与工具栏菜单 ---------------- */
@@ -1179,6 +1312,7 @@ const App = (function () {
   }
 
   function onSessionLocked() {
+    resultWindow = null;
     ++editorSelectionGeneration;
     Editor.clearHistory();
     UI.closeMenus(0);
@@ -1236,8 +1370,9 @@ const App = (function () {
       if (attTab === 'media' && a.kind !== 'image' && a.kind !== 'sketch') return false;
       if (attTab === 'docs' && a.kind !== 'pdf' && a.kind !== 'file') return false;
       if (attTab === 'links' && a.kind !== 'link') return false;
-      if (q && !(String(a.name || '').toLowerCase().includes(q) || String(a.noteTitle || '').toLowerCase().includes(q) || String(a.url || '').toLowerCase().includes(q))) return false;
-      return true;
+      return !q || String(a.name || '').toLowerCase().includes(q) ||
+        String(a.noteTitle || '').toLowerCase().includes(q) ||
+        (a.kind === 'link' && /^https?:\/\//i.test(a.url) && a.url.toLowerCase().includes(q));
     });
 
     if (!filtered.length) {
@@ -1449,8 +1584,15 @@ const App = (function () {
   function openNoteMoreMenu(btn) {
     const note = activeNoteId ? Store.getNote(activeNoteId) : null;
     if (!note) return;
+    const hiddenTools = $$('.editor-actions [data-tool-icon]').filter(tool => !tool.getClientRects().length);
+    const toolbarItems = hiddenTools.map(tool => ({
+      label: tool.getAttribute('aria-label'), icon: tool.dataset.toolIcon,
+      disabled: tool.disabled, action: () => tool.click(),
+    }));
+    if (toolbarItems.length) toolbarItems.push({ sep: true });
     if (note.deletedAt) {
       UI.menuFor(btn, [
+        ...toolbarItems,
         { label: '恢复此备忘录', icon: 'recover', action: () => recoverToOriginal([note.id]) },
         { label: '永久删除…', icon: 'trash', danger: true, action: () => deleteNotesWithConfirm([note.id]) },
       ], { alignRight: true });
@@ -1458,6 +1600,7 @@ const App = (function () {
     }
     const lockedOut = note.locked && !Store.isUnlockedSession();
     UI.menuFor(btn, [
+      ...toolbarItems,
       { label: note.pinned ? '取消置顶' : '置顶备忘录', icon: note.pinned ? 'pinOff' : 'pin', action: () => { note.pinned = !note.pinned; Store.save(); renderAll(false); } },
       { label: '在备忘录中查找…', icon: 'search', shortcut: 'Ctrl+F', disabled: lockedOut, action: () => Editor.openFindBar(false) },
       { label: '查找与替换…', icon: 'rename', shortcut: 'Ctrl+H', disabled: lockedOut, action: () => Editor.openFindBar(true) },
@@ -1615,17 +1758,18 @@ const App = (function () {
     ]);
   }
 
-  async function openSmartFolderDialog(existing) {
-    const nameInp = h('input', { class: 'modal-input', type: 'text', value: existing ? existing.name : '', placeholder: '智能文件夹名称（如：待办清单、近期灵感）' });
+  async function openSmartFolderDialog(existing, preset) {
+    const initial = existing || preset;
+    const nameInp = h('input', { class: 'modal-input', type: 'text', value: initial ? initial.name : '', placeholder: '智能文件夹名称（如：待办清单、近期灵感）' });
     const modeSel = h('select', { class: 'modal-input' },
       h('option', { value: 'all', text: '包含满足所有筛选条件的备忘录' }),
       h('option', { value: 'any', text: '包含满足任一筛选条件的备忘录' })
     );
-    modeSel.value = existing ? existing.mode : 'all';
+    modeSel.value = initial ? initial.mode : 'all';
 
     const rulesBox = h('div', { class: 'form-grid' });
-    const rules = (existing && existing.rules && existing.rules.length)
-      ? JSON.parse(JSON.stringify(existing.rules))
+    const rules = (initial && initial.rules && initial.rules.length)
+      ? JSON.parse(JSON.stringify(initial.rules))
       : [{ field: 'checklist', op: 'unchecked', value: '' }];
 
     function renderRules() {
@@ -1720,7 +1864,14 @@ const App = (function () {
   }
 
   function openTagContextMenu(tag, x, y) {
+    const selected = nav.kind === 'tags' && nav.tags.includes(tag);
+    const tags = selected ? nav.tags : [tag];
     UI.menu([
+      { label: '用标签创建智能文件夹…', icon: 'smart', action: () => openSmartFolderDialog(null, {
+        name: tags.map(t => '#' + t).join(' '), mode: selected && nav.match === 'any' ? 'any' : 'all',
+        rules: tags.map(value => ({ field: 'tag', op: 'is', value })),
+      }) },
+      { sep: true },
       {
         label: '重命名标签“#' + tag + '”…', icon: 'rename', action: async () => {
           const next = await UI.prompt('重命名标签', '所有未锁定备忘录中的 #' + tag + ' 都将同步更新', tag, '重命名');
@@ -1894,7 +2045,7 @@ const App = (function () {
       return h('section', { class: 'settings-group' }, h('h3', { text: title }), h('div', { class: 'settings-rows' }, rows));
     }
     const categories = [
-      ['appearance', '外观', 'sidebar', [themeChoices, group('笔记列表', row('排序方式', sortSel), row('按日期分组', groupSel))]],
+      ['appearance', '外观', 'appearance', [themeChoices, group('笔记列表', row('排序方式', sortSel), row('按日期分组', groupSel))]],
       ['editor', '编辑', 'compose', [
         group('新建笔记', row('起始段落样式', startSel), row('信纸背景', paperSel)),
         group('编辑工具', row('已勾选项目移到底部', checkSortSel), row('数学计算结果', mathSel)),
@@ -2014,7 +2165,10 @@ const App = (function () {
     $$('#att-tabs button').forEach(b => {
       b.onclick = () => {
         attTab = b.getAttribute('data-tab');
-        $$('#att-tabs button').forEach(x => x.classList.toggle('active', x === b));
+        $$('#att-tabs button').forEach(x => {
+          x.classList.toggle('active', x === b);
+          x.setAttribute('aria-pressed', String(x === b));
+        });
         renderAttachmentsBrowser();
       };
     });
@@ -2042,6 +2196,7 @@ const App = (function () {
       renderAll(true);
     });
     searchInp.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Escape') {
         searchInp.value = ''; searchQuery = ''; searchQuickFilter = null; clearBtn.hidden = true;
         searchInp.blur();
@@ -2058,22 +2213,31 @@ const App = (function () {
     };
 
     // 列表键盘上下键与多选全选
-    $('#notelist').addEventListener('keydown', (e) => {
+    const noteList = $('#notelist');
+    noteList.addEventListener('scroll', () => updateResultWindow(), { passive: true });
+    new ResizeObserver(() => updateResultWindow()).observe(noteList);
+    noteList.addEventListener('keydown', (e) => {
       const list = getFilteredNotes();
       if (!list.length) return;
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
-        const curIdx = activeNoteId ? list.findIndex(n => n.id === activeNoteId) : -1;
+        const cursorId = activeNoteId || (selectedIds.has(rangeEndId) ? rangeEndId : lastClickedId);
+        const curIdx = list.findIndex(n => n.id === cursorId);
         const nextIdx = e.key === 'ArrowDown' ? Math.min(list.length - 1, curIdx + 1) : Math.max(0, curIdx - 1);
         const next = list[nextIdx];
         if (next) {
-          cleanupEmptyActiveNote();
-          selectedIds = new Set([next.id]);
-          activeNoteId = next.id;
-          lastClickedId = next.id;
+          const anchor = e.shiftKey ? list.findIndex(n => n.id === lastClickedId && selectedIds.has(n.id)) : -1;
+          if (anchor >= 0) {
+            selectedIds = new Set(list.slice(Math.min(anchor, nextIdx), Math.max(anchor, nextIdx) + 1).map(n => n.id));
+          } else {
+            if (activeNoteId !== next.id) cleanupEmptyActiveNote();
+            selectedIds = new Set([next.id]);
+            lastClickedId = next.id;
+          }
+          rangeEndId = next.id;
+          activeNoteId = selectedIds.size === 1 ? next.id : null;
           renderNoteSelectionClasses();
-          const row = $('#notelist [data-id="' + next.id + '"]');
-          if (row) row.scrollIntoView({ block: 'nearest' });
+          revealNoteRow(next);
           openEditorForSelection();
         }
       } else if (e.key === 'Delete') {
@@ -2106,14 +2270,18 @@ const App = (function () {
       button.addEventListener('mousedown', e => e.preventDefault());
       button.onclick = () => Editor[command]();
     }
-    $('#btn-format').onclick = (e) => Editor.openFormatPopover(e.currentTarget);
+    const visibleAnchor = button => button.getClientRects().length ? button : $('#btn-more');
+    $('#btn-format').onclick = (e) => Editor.openFormatPopover(visibleAnchor(e.currentTarget));
     $('#btn-checklist').onclick = () => Editor.toggleList('checklist');
     $('#btn-table').onclick = () => Editor.insertTable(2, 2);
     $('#btn-image').onclick = () => Editor.insertImagesFromPicker();
     $('#btn-attach').onclick = () => Editor.insertFilesFromPicker();
     $('#btn-sketch').onclick = () => Editor.openSketchModal(null);
-    $('#btn-lock').onclick = (e) => openLockMenu(e.currentTarget);
-    $('#btn-share').onclick = (e) => openShareMenu(e.currentTarget);
+    $('#btn-lock').onclick = (e) => openLockMenu(visibleAnchor(e.currentTarget));
+    $('#btn-share').onclick = (e) => openShareMenu(visibleAnchor(e.currentTarget));
+    $('#btn-more').addEventListener('mousedown', e => {
+      if (document.activeElement === $('#editor')) e.preventDefault();
+    });
     $('#btn-more').onclick = (e) => openNoteMoreMenu(e.currentTarget);
 
     $('#note-date').onclick = () => {
@@ -2197,7 +2365,7 @@ const App = (function () {
   }
 
   function bindGlobalShortcuts() {
-    document.addEventListener('keydown', (e) => {
+    document.addEventListener('keydown', async (e) => {
       if ($('#modal-layer').firstChild) return; // 模态框打开时由模态框接管
       const mod = e.ctrlKey || e.metaKey;
       if (!mod) return;
@@ -2208,8 +2376,14 @@ const App = (function () {
         handleNewNote();
       } else if (k === 's' && !e.shiftKey && !e.altKey) {
         e.preventDefault();
-        Store.flush();
-        UI.toast('已保存');
+        if (e.repeat) return;
+        try {
+          await Editor.finishTransfers();
+          await Store.flushForUpdate();
+          UI.toast('已保存');
+        } catch (err) {
+          UI.toast('保存失败：' + err.message);
+        }
       } else if (k === 's' && e.altKey) {
         e.preventDefault();
         $('#btn-sidebar').click();
@@ -2221,6 +2395,10 @@ const App = (function () {
         setViewMode('gallery');
       } else if ((k === 'f' && e.altKey) || (k === 'f' && e.shiftKey)) {
         e.preventDefault();
+        if (nav.kind !== 'all' || galleryEditing || searchQuickFilter) {
+          searchQuickFilter = null;
+          switchNav({ kind: 'all' });
+        }
         $('#search').focus();
         $('#search').select();
       } else if (k === 'f' && !e.altKey && !e.shiftKey) {
