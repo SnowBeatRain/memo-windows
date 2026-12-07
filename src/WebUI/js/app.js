@@ -18,6 +18,7 @@ const App = (function () {
   let attTab = 'media';
   let attQuery = '';
   let quickNoteSequence = 0;
+  let desktopNoteRequest = 0;
   let editorSelectionGeneration = 0;
   let folderBeforeLock = null;
   const softwareUpdate = { version: '', downloaded: false, busy: false, status: '', refresh: null };
@@ -72,6 +73,11 @@ const App = (function () {
           await Bridge.call('finishCloseSave', { ok, sequence });
           document.body.inert = false;
         }
+      } else if (ev === 'desktopNoteEnabled' && payload && typeof payload.enabled === 'boolean') {
+        for (const control of $$('input[name="desktopNoteEnabled"]')) control.checked = payload.enabled;
+        await syncDesktopNote(payload.enabled);
+      } else if (ev === 'desktopNoteAction' && payload) {
+        await handleDesktopNoteAction(payload);
       } else if (ev === 'quickNote') {
         let saved = false;
         try {
@@ -88,6 +94,7 @@ const App = (function () {
     };
     window.addEventListener('beforeunload', () => { Store.flush(); });
 
+    syncDesktopNote();
     renderAll(true);
   }
 
@@ -140,6 +147,329 @@ const App = (function () {
       closeToTray: Store.settings.closeToTray !== false,
       hotkey: Store.settings.quickNoteHotkey || 'ctrl+alt+n',
     });
+  }
+
+  async function syncDesktopNote(enabled = Store.settings.desktopNoteEnabled === true) {
+    if (!Bridge.isWV2) return;
+    const request = ++desktopNoteRequest;
+    let actual = enabled, error, legacyDraft = null;
+    try {
+      const result = await Bridge.call('setDesktopNote', {
+        enabled,
+        pinned: Store.settings.desktopStickyPinned === true,
+      });
+      if (result && typeof result.enabled === 'boolean') actual = result.enabled;
+      error = result && result.error;
+      legacyDraft = result && result.legacyDraft;
+    } catch (e) {
+      actual = Store.settings.desktopNoteEnabled;
+      error = e.message;
+    }
+    if (request !== desktopNoteRequest) return;
+    if (actual !== Store.settings.desktopNoteEnabled) {
+      Store.settings.desktopNoteEnabled = actual;
+      Store.save();
+    }
+    if (actual !== enabled) {
+      for (const control of $$('input[name="desktopNoteEnabled"]')) control.checked = actual;
+    }
+    if (error) UI.toast('桌面便利贴设置失败：' + error);
+    if (!actual) return;
+    desktopSent = null; // a new window starts empty
+    try {
+      if (typeof legacyDraft === 'string') await migrateDesktopDraft(legacyDraft);
+    } catch (e) {
+      UI.toast('旧版便利贴迁移失败，原文件已保留：' + e.message);
+    }
+    pushDesktopNote();
+  }
+
+  /* ---------------- 桌面便利贴：笔记库中的一篇或多篇笔记 ---------------- */
+  let desktopSent = null;
+  let desktopAckSeq = 0;
+  let desktopStatusTimer = null;
+  let desktopMigration = null;
+
+  function getDesktopNote() {
+    const note = Store.getNote(Store.settings.desktopNoteId);
+    return note && !note.deletedAt ? note : null;
+  }
+
+  function getDesktopStickyIds() {
+    const raw = Array.isArray(Store.settings.desktopStickyIds) ? Store.settings.desktopStickyIds : [];
+    const seen = new Set();
+    const out = [];
+    for (const id of raw) {
+      const n = Store.getNote(id);
+      if (n && !n.deletedAt && !seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+    const active = getDesktopNote();
+    if (active && !seen.has(active.id)) out.unshift(active.id);
+    return out;
+  }
+
+  function isDesktopStickyNote(note) {
+    if (!note || note.deletedAt || desktopBlockReason(note)) return false;
+    return Store.settings.desktopNoteId === note.id || getDesktopStickyIds().includes(note.id);
+  }
+
+  function desktopBlockReason(note) {
+    if (note.locked || Store.isFolderProtected(note.folderId)) return '加密的备忘录不会显示在桌面';
+    return '';
+  }
+
+  function addDesktopStickyId(id) {
+    if (!id) return;
+    const list = getDesktopStickyIds().filter(x => x !== id);
+    list.unshift(id);
+    Store.settings.desktopStickyIds = list.slice(0, 20);
+  }
+
+  function removeDesktopStickyId(id) {
+    const list = getDesktopStickyIds().filter(x => x !== id);
+    Store.settings.desktopStickyIds = list;
+    if (Store.settings.desktopNoteId === id) {
+      Store.settings.desktopNoteId = list[0] || null;
+    }
+  }
+
+  function pinNoteToDesktop(note, removeId) {
+    if (note) {
+      if (desktopBlockReason(note)) { UI.toast(desktopBlockReason(note)); return; }
+      Store.settings.desktopNoteId = note.id;
+      addDesktopStickyId(note.id);
+    } else {
+      const targetId = removeId || Store.settings.desktopNoteId;
+      if (targetId) removeDesktopStickyId(targetId);
+    }
+    Store.save();
+    if (note && Store.settings.desktopNoteEnabled !== true) {
+      Store.settings.desktopNoteEnabled = true;
+      syncDesktopNote(true);
+    } else {
+      pushDesktopNote();
+    }
+    renderNoteList();
+    renderNoteSelectionClasses();
+    updateToolbarDisabledState();
+    UI.toast(note ? '已钉到桌面便利贴' : '已取消钉到桌面');
+  }
+
+  function buildDesktopNotesIndex() {
+    const stickySet = new Set(getDesktopStickyIds());
+    const unlocked = Store.data.notes.filter(n => !n.deletedAt && !desktopBlockReason(n));
+    unlocked.sort((a, b) => {
+      const ap = stickySet.has(a.id) ? 1 : 0;
+      const bp = stickySet.has(b.id) ? 1 : 0;
+      if (ap !== bp) return bp - ap;
+      return (b.modified || 0) - (a.modified || 0);
+    });
+    return unlocked.slice(0, 60).map(n => ({
+      id: n.id,
+      title: n.title || '新备忘录',
+      preview: n.preview || '无附加文本',
+      color: n.stickyColor || 'butter',
+      pinned: stickySet.has(n.id),
+      todoDone: Number(n.todoDone) || 0,
+      todoTotal: Number(n.todoTotal) || 0,
+      modified: n.modified || 0,
+    }));
+  }
+
+  function pushDesktopNote(ackSeq) {
+    if (!Bridge.isWV2 || Store.settings.desktopNoteEnabled !== true) return;
+    const note = getDesktopNote();
+    const sealed = Store.isFolderSealed('notes');
+    const pinnedOnTop = Store.settings.desktopStickyPinned === true;
+    let notePayload;
+    let activeColor = Store.settings.desktopPendingColor || 'butter';
+    let todoPending = 0;
+
+    if (!note) {
+      notePayload = {
+        id: null,
+        title: '桌面便利贴',
+        html: '',
+        color: activeColor,
+        editable: !sealed,
+        lockedBlocked: sealed,
+        hint: sealed ? '“备忘录”文件夹已锁定，请先在主窗口解锁' : '',
+        ackSeq: ackSeq != null ? ackSeq : desktopAckSeq,
+      };
+    } else if (desktopBlockReason(note)) {
+      notePayload = {
+        id: note.id,
+        title: '桌面便利贴',
+        html: '',
+        color: note.stickyColor || 'butter',
+        editable: false,
+        lockedBlocked: true,
+        hint: desktopBlockReason(note),
+        ackSeq: ackSeq != null ? ackSeq : desktopAckSeq,
+      };
+    } else {
+      activeColor = note.stickyColor || 'butter';
+      const total = Number(note.todoTotal) || 0;
+      const done = Number(note.todoDone) || 0;
+      todoPending = Math.max(0, total - done);
+      notePayload = {
+        id: note.id,
+        title: note.title || '新备忘录',
+        html: note.html || '',
+        color: activeColor,
+        editable: true,
+        lockedBlocked: false,
+        hint: '',
+        ackSeq: ackSeq != null ? ackSeq : desktopAckSeq,
+      };
+    }
+
+    const state = {
+      type: 'state',
+      note: notePayload,
+      pinned: pinnedOnTop,
+      sealed,
+      autoSortChecklist: Store.settings.autoSortChecklist !== false,
+      notes: buildDesktopNotesIndex(),
+    };
+    const stateJson = JSON.stringify(state);
+    if (stateJson === desktopSent) return;
+    desktopSent = stateJson;
+    Bridge.call('setDesktopNoteState', {
+      stateJson,
+      color: activeColor,
+      todoPending,
+      pinned: pinnedOnTop,
+    }).catch(() => { desktopSent = null; });
+  }
+
+  async function handleDesktopNoteAction(msg) {
+    const type = msg && msg.type;
+    if (type === 'editHtml') {
+      handleDesktopNoteEdit(msg);
+    } else if (type === 'selectNote') {
+      const target = msg.noteId ? Store.getNote(msg.noteId) : null;
+      if (!target || target.deletedAt || desktopBlockReason(target)) { pushDesktopNote(); return; }
+      desktopAckSeq = 0;
+      Store.settings.desktopNoteId = target.id;
+      addDesktopStickyId(target.id);
+      Store.save();
+      renderNoteList();
+      renderNoteSelectionClasses();
+      updateToolbarDisabledState();
+      pushDesktopNote();
+    } else if (type === 'createNote') {
+      if (Store.isFolderSealed('notes')) {
+        await Bridge.call('showMainWindow');
+        if (!(await ensureUnlockedSession())) { pushDesktopNote(); return; }
+      }
+      desktopAckSeq = 0;
+      const note = Store.createNote('notes', '<div><br></div>');
+      note.stickyColor = String(msg.color || Store.settings.desktopPendingColor || 'butter');
+      Store.settings.desktopNoteId = note.id;
+      addDesktopStickyId(note.id);
+      Store.save();
+      renderAll(false);
+      pushDesktopNote();
+    } else if (type === 'unpinNote') {
+      if (msg.noteId) {
+        removeDesktopStickyId(msg.noteId);
+        Store.save();
+        renderNoteList();
+        renderNoteSelectionClasses();
+        updateToolbarDisabledState();
+        pushDesktopNote();
+      }
+    } else if (type === 'setColor') {
+      const color = String(msg.color || 'butter');
+      const target = msg.noteId ? Store.getNote(msg.noteId) : getDesktopNote();
+      if (target && !target.deletedAt) {
+        target.stickyColor = color;
+        Store.save();
+      } else {
+        Store.settings.desktopPendingColor = color;
+        Store.save();
+      }
+      pushDesktopNote();
+    } else if (type === 'togglePinOnTop') {
+      Store.settings.desktopStickyPinned = !!msg.pinned;
+      Store.save();
+      pushDesktopNote();
+    } else if (type === 'open') {
+      const targetId = msg.noteId || Store.settings.desktopNoteId;
+      const note = targetId ? Store.getNote(targetId) : getDesktopNote();
+      if (note && !note.deletedAt) {
+        openNoteById(note.id);
+        if (note.locked && !Store.isUnlockedSession()) $('#lock-pw').focus();
+      } else {
+        UI.toast('桌面便利贴还没有内容');
+      }
+    }
+  }
+
+  function handleDesktopNoteEdit(msg) {
+    const html = String(msg.html || '<div><br></div>');
+    const seq = typeof msg.seq === 'number' ? msg.seq : 0;
+    let note = msg.noteId ? Store.getNote(msg.noteId) : getDesktopNote();
+    if (note && (note.deletedAt || desktopBlockReason(note))) { pushDesktopNote(); return; }
+
+    let created = false;
+    try {
+      if (!note) {
+        if (Store.isFolderSealed('notes')) { pushDesktopNote(); return; }
+        if (!htmlToText(html).trim() && !/<img\b/i.test(html)) return;
+        note = Store.createNote('notes', html);
+        note.stickyColor = Store.settings.desktopPendingColor || 'butter';
+        Store.settings.desktopNoteId = note.id;
+        addDesktopStickyId(note.id);
+        created = true;
+      } else {
+        Store.updateNoteHtml(note, html, true).catch(() => Bridge.call('setDesktopNoteStatus', { saved: false }));
+      }
+    } catch (e) {
+      Bridge.call('setDesktopNoteStatus', { saved: false });
+      return;
+    }
+
+    desktopAckSeq = seq;
+    if (created) {
+      renderNoteList();
+      renderNoteSelectionClasses();
+      updateToolbarDisabledState();
+    } else {
+      refreshNoteRowInList(note);
+    }
+    if (Editor.currentNoteId === note.id && Editor.getCleanHtml() !== html) {
+      openEditorForSelection();
+    }
+    if (created || seq > 0) pushDesktopNote(seq);
+
+    clearTimeout(desktopStatusTimer);
+    desktopStatusTimer = setTimeout(async () => {
+      let saved = false;
+      try { await Store.flushForUpdate(); saved = true; } catch (e) { console.error('Desktop note save failed:', e); }
+      Bridge.call('setDesktopNoteStatus', { saved });
+    }, 350);
+  }
+
+  // The earlier preview kept the sticky in desktop-sticky.txt. Its text becomes a library note once.
+  function migrateDesktopDraft(text) {
+    if (!desktopMigration) desktopMigration = (async () => {
+      if (text.trim()) {
+        if (Store.isFolderSealed('notes')) return; // keep the file until the folder is open
+        const note = Store.createNote('notes', textToHtml(text));
+        note.stickyColor = 'butter';
+        if (!getDesktopNote()) Store.settings.desktopNoteId = note.id;
+        addDesktopStickyId(note.id);
+        await Store.flushForUpdate();
+        renderAll(false);
+      }
+      await Bridge.call('retireDesktopDraft');
+    })().finally(() => { desktopMigration = null; });
+    return desktopMigration;
   }
 
   async function handleIncomingQuickNote(p) {
@@ -744,6 +1074,7 @@ const App = (function () {
       h('div', { class: 'ni-body' },
         h('div', { class: 'ni-row1' },
           note.locked ? h('span', { class: 'ni-lock', html: icon(Store.isUnlockedSession() ? 'unlock' : 'lock') }) : null,
+          Bridge.isWV2 && isDesktopStickyNote(note) ? h('span', { class: 'ni-sticky', title: '桌面便利贴', html: icon('sticky') }) : null,
           h('span', { class: 'ni-title', html: highlightMatchHtml(note.title || '新备忘录', q) })
         ),
         h('div', { class: 'ni-row2' },
@@ -952,6 +1283,19 @@ const App = (function () {
     $('#btn-share').disabled = !single || lockedScreen;
     $('#btn-more').disabled = !single;
 
+    const stickyBtn = $('#btn-sticky');
+    if (stickyBtn) {
+      stickyBtn.hidden = !Bridge.isWV2;
+      const canSticky = !!(single && !inTrash && !desktopBlockReason(single));
+      const onDesktop = canSticky && isDesktopStickyNote(single);
+      stickyBtn.disabled = !canSticky;
+      stickyBtn.classList.toggle('accent', onDesktop);
+      stickyBtn.setAttribute('aria-pressed', String(onDesktop));
+      const stickyLabel = onDesktop ? '取消钉到桌面便利贴' : '钉到桌面便利贴';
+      stickyBtn.setAttribute('aria-label', stickyLabel);
+      stickyBtn.dataset.tip = stickyLabel;
+    }
+
     const lockButton = $('#btn-lock');
     const protectedNote = !!(single && single.locked);
     const unlocked = protectedNote && Store.isUnlockedSession();
@@ -975,6 +1319,7 @@ const App = (function () {
       }
     }
     renderSidebar();
+    pushDesktopNote(); // covers delete, move, recover and lock changes to the pinned note
     if (nav.kind === 'attachments') {
       resultWindow = null;
       $('#notelist').replaceChildren();
@@ -999,19 +1344,7 @@ const App = (function () {
     return openEditorForSelection();
   }
 
-  /* ---------------- 编辑器实时回调（局部刷新避免重绘闪烁） ---------------- */
-  async function onEditorChange(note, html) {
-    const oldTags = (note.tags || []).join(',');
-    const oldAttLen = (note.attachments || []).length;
-    try {
-      await Store.updateNoteHtml(note, html, true);
-    } catch (e) {
-      UI.toast('无法保存笔记修改：' + e.message);
-      return;
-    }
-    updateDateHeader(note);
-
-    // 局部更新当前列表项文字与排序位置
+  function refreshNoteRowInList(note) {
     const itemEl = $('#notelist [data-id="' + note.id + '"]');
     if (itemEl && Store.settings.viewMode !== 'gallery') {
       const tEl = $('.ni-title', itemEl);
@@ -1024,8 +1357,23 @@ const App = (function () {
       renderNoteList();
       renderNoteSelectionClasses();
     }
+  }
+
+  /* ---------------- 编辑器实时回调（局部刷新避免重绘闪烁） ---------------- */
+  async function onEditorChange(note, html) {
+    const oldTags = (note.tags || []).join(',');
+    const oldAttLen = (note.attachments || []).length;
+    try {
+      await Store.updateNoteHtml(note, html, true);
+    } catch (e) {
+      UI.toast('无法保存笔记修改：' + e.message);
+      return;
+    }
+    updateDateHeader(note);
+    refreshNoteRowInList(note);
     const newTags = (note.tags || []).join(',');
     if (oldTags !== newTags || oldAttLen !== (note.attachments || []).length) renderSidebar();
+    if (note.id === Store.settings.desktopNoteId) pushDesktopNote();
   }
 
   /* ---------------- 新建、删除、移动、链接打开 ---------------- */
@@ -1196,6 +1544,11 @@ const App = (function () {
     ];
     if (ids.length === 1) {
       items.push(
+        Bridge.isWV2 && !desktopBlockReason(note)
+          ? (isDesktopStickyNote(note)
+            ? { label: '取消钉到桌面', icon: 'pinOff', action: () => pinNoteToDesktop(null, note.id) }
+            : { label: '钉到桌面便利贴', icon: 'sticky', action: () => pinNoteToDesktop(note) })
+          : null,
         { label: note.locked ? '移除备忘录锁' : '锁定备忘录', icon: note.locked ? 'unlock' : 'lock', action: () => toggleNoteLock(note) },
         { label: '创建副本', icon: 'copy', action: () => duplicateNote(note) },
         { label: '导出为 Markdown…', icon: 'download', action: () => exportNote(note, 'md') }
@@ -1584,7 +1937,7 @@ const App = (function () {
   function openNoteMoreMenu(btn) {
     const note = activeNoteId ? Store.getNote(activeNoteId) : null;
     if (!note) return;
-    const hiddenTools = $$('.editor-actions [data-tool-icon]').filter(tool => !tool.getClientRects().length);
+    const hiddenTools = $$('.editor-actions [data-tool-icon]').filter(tool => tool.id !== 'btn-sticky' && !tool.hidden && !tool.getClientRects().length);
     const toolbarItems = hiddenTools.map(tool => ({
       label: tool.getAttribute('aria-label'), icon: tool.dataset.toolIcon,
       disabled: tool.disabled, action: () => tool.click(),
@@ -1602,6 +1955,11 @@ const App = (function () {
     UI.menuFor(btn, [
       ...toolbarItems,
       { label: note.pinned ? '取消置顶' : '置顶备忘录', icon: note.pinned ? 'pinOff' : 'pin', action: () => { note.pinned = !note.pinned; Store.save(); renderAll(false); } },
+      Bridge.isWV2 && !desktopBlockReason(note)
+        ? (isDesktopStickyNote(note)
+          ? { label: '取消钉到桌面', icon: 'pinOff', action: () => pinNoteToDesktop(null, note.id) }
+          : { label: '钉到桌面便利贴', icon: 'sticky', action: () => pinNoteToDesktop(note) })
+        : null,
       { label: '在备忘录中查找…', icon: 'search', shortcut: 'Ctrl+F', disabled: lockedOut, action: () => Editor.openFindBar(false) },
       { label: '查找与替换…', icon: 'rename', shortcut: 'Ctrl+H', disabled: lockedOut, action: () => Editor.openFindBar(true) },
       { label: '移到文件夹…', icon: 'move', submenu: moveSubmenuItems([note.id]) },
@@ -1910,10 +2268,7 @@ const App = (function () {
     for (const [value, name] of [['light', '浅色'], ['dark', '深色'], ['system', '跟随系统']]) {
       const input = h('input', { type: 'radio', name: 'settings-theme', value });
       input.checked = value === (s.theme || 'system');
-      input.onchange = () => {
-        const dark = value === 'dark' || (value === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-        document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
-      };
+      input.onchange = () => applySettings(false);
       const sample = h('span', { class: 'theme-sample sample-' + value, 'aria-hidden': 'true' },
         h('span', { class: 'sample-sidebar' }), h('span', { class: 'sample-list' }), h('span', { class: 'sample-page' }));
       themeChoices.appendChild(h('label', { class: 'theme-choice' }, input, sample, h('span', { text: name })));
@@ -1925,6 +2280,7 @@ const App = (function () {
     const paperSel = mkSel(PAPER_OPTIONS.map(p => [p.id, p.label]), s.defaultPaper || 'none');
     const mathSel = mkSel([['suggest', '显示填入建议 (Tab)'], ['insert', '输入 = 后自动插入'], ['off', '关闭']], s.mathMode || 'suggest');
     const traySel = mkSel([['true', '最小化到系统托盘'], ['false', '退出应用']], String(s.closeToTray !== false));
+    const desktopSwitch = h('input', { type: 'checkbox', role: 'switch', name: 'desktopNoteEnabled', class: 'settings-switch', checked: s.desktopNoteEnabled === true });
     const hkSel = mkSel([
       ['ctrl+alt+n', 'Ctrl + Alt + N（默认）'],
       ['win+alt+n', 'Win + Alt + N'],
@@ -1965,6 +2321,7 @@ const App = (function () {
           const r = await Bridge.call('changeDataFolder');
           if (r && r.changed && r.dataPath) {
             Store.setDataPath(r.dataPath);
+            syncDesktopNote();
             pathLabel.textContent = r.dataPath;
             UI.toast('数据存储路径已迁移并生效');
           }
@@ -2009,7 +2366,7 @@ const App = (function () {
           handingOff = true;
           $('#app').inert = true;
           body.inert = true;
-          applySettings();
+          applySettings(false);
           const savedSequence = quickNoteSequence;
           await Editor.finishTransfers();
           await Store.flushForUpdate();
@@ -2050,7 +2407,11 @@ const App = (function () {
         group('新建笔记', row('起始段落样式', startSel), row('信纸背景', paperSel)),
         group('编辑工具', row('已勾选项目移到底部', checkSortSel), row('数学计算结果', mathSel)),
       ]],
-      ['quick', '快速备忘录', 'bolt', [group('窗口与快捷键', row('关闭窗口时', traySel), row('呼出快速备忘录', hkSel))]],
+      ['quick', '快速备忘录', 'bolt', [
+        group('窗口与快捷键', row('关闭窗口时', traySel), row('呼出快速备忘录', hkSel)),
+        Bridge.isWV2 ? group('桌面便利贴', row('启用桌面便利贴', desktopSwitch),
+          h('p', { class: 'settings-detail', text: '回到桌面即可直接编辑，打开其他窗口时自动收至屏幕边缘；支持多便签切换、颜色主题、悬浮置顶与自由缩放。' })) : null,
+      ]],
       ['privacy', '隐私与存储', 'lock', [
         group('密码保护', row('备忘录与文件夹密码', pwBtn), row('自动上锁', lockTimeSel)),
         group('数据目录', pathLabel, h('div', { class: 'settings-actions' }, folderBtn, changeFolderBtn)),
@@ -2093,23 +2454,26 @@ const App = (function () {
       tabs.children[next].focus();
     };
 
-    const saved = await UI.modal({
+    for (const ctrl of [sortSel, groupSel]) ctrl.addEventListener('change', () => applySettings(true));
+    for (const ctrl of [startSel, checkSortSel, paperSel, mathSel, traySel, hkSel, lockTimeSel]) {
+      ctrl.addEventListener('change', () => applySettings(false));
+    }
+    desktopSwitch.addEventListener('change', () => {
+      if (Bridge.isWV2) syncDesktopNote(desktopSwitch.checked);
+    });
+
+    await UI.modal({
       cls: 'settings-sheet',
       ariaLabel: '备忘录设置',
       initialFocus: tabs.firstElementChild,
       body,
       canClose: () => !handingOff,
-      buttons: [{ label: '取消', value: false }, { label: '保存', primary: true, value: true }],
+      buttons: [{ label: '完成', primary: true, value: true }],
     });
     narrowSettings.removeEventListener('change', syncOrientation);
     if (softwareUpdate.refresh === refreshUpdate) softwareUpdate.refresh = null;
-    if (!saved) { applyTheme(); return; }
-    applySettings();
-    Store.save();
-    renderAll(false);
-    UI.toast('设置已保存');
 
-    function applySettings() {
+    function applySettings(refreshList) {
       s.theme = $('input:checked', themeChoices).value;
       s.sortBy = sortSel.value;
       s.newNoteStart = startSel.value;
@@ -2120,8 +2484,11 @@ const App = (function () {
       s.closeToTray = traySel.value === 'true';
       s.quickNoteHotkey = hkSel.value;
       s.autoLockMinutes = Number(lockTimeSel.value) || 0;
+      Store.save();
       syncTraySettings();
       applyTheme();
+      pushDesktopNote();
+      if (refreshList) renderAll(false);
     }
   }
 
@@ -2277,6 +2644,11 @@ const App = (function () {
     $('#btn-image').onclick = () => Editor.insertImagesFromPicker();
     $('#btn-attach').onclick = () => Editor.insertFilesFromPicker();
     $('#btn-sketch').onclick = () => Editor.openSketchModal(null);
+    $('#btn-sticky').onclick = () => {
+      const note = activeNoteId ? Store.getNote(activeNoteId) : null;
+      if (!note || note.deletedAt || desktopBlockReason(note)) return;
+      pinNoteToDesktop(isDesktopStickyNote(note) ? null : note, note.id);
+    };
     $('#btn-lock').onclick = (e) => openLockMenu(visibleAnchor(e.currentTarget));
     $('#btn-share').onclick = (e) => openShareMenu(visibleAnchor(e.currentTarget));
     $('#btn-more').addEventListener('mousedown', e => {

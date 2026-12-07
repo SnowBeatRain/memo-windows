@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.0.9] - 2026-12-07
+
+- Redesigned Desktop Sticky Notes with rich WYSIWYG editing (headings, bold, highlight, bullet/numbered lists, checklists, quotes, and invisible Markdown shortcuts), lossless bidirectional HTML sync with the main library, 6 light/dark/high-contrast paper themes, a multi-note switcher drawer, free desktop positioning, edge/corner resizing, and optional always-on-top pinning.
+- Added smart edge-tab behavior (14x76 rounded pill with a pending-todo indicator dot) that expands on the Windows desktop, collapses when switching to other apps, previews on hover, and remembers explicit collapses.
+- Added a one-click Pin to Desktop Sticky toggle in the editor toolbar and desktop badge in the note list, partial note-list row updates during sticky edits, and instant-apply Settings without a separate Save button.
+- Synchronized Quick Note theme and Windows high-contrast colors with app appearance, improved dark-theme toast and tooltip contrast, and gave the tray menu item a distinct desktop sticky icon.
+
 ## [0.0.8] - 2026-12-06
 
 - Give the Windows tray menu a light background in both app themes. Quick Note shows the active keyboard shortcut. Windows high contrast uses system colors.

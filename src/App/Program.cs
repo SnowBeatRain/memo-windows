@@ -163,6 +163,11 @@ namespace MemoV2
         readonly JavaScriptSerializer json;
         readonly NotifyIcon trayIcon;
         QuickNoteForm quickForm;
+        DesktopNoteForm desktopNote;
+        // Legacy standalone draft from the previous preview. It is read once and migrated into a library note.
+        const string DesktopDraftFile = "desktop-sticky.txt";
+        DesktopNoteLayout desktopLayout = new DesktopNoteLayout();
+        bool desktopPinned;
         bool uiReady;
         bool quickNoteRequested;
         int quickNoteSequence;
@@ -175,6 +180,8 @@ namespace MemoV2
 
         float dpiScale = 1.0f;
         bool closeToTray = true;
+        CoreWebView2Environment webEnv; // shared by the main window and the desktop sticky
+        bool darkTheme;
         bool allowRealExit = false;
         bool hotkeyRegistered = false;
         string activeHotkeySpec = "ctrl+alt+n";
@@ -222,10 +229,15 @@ namespace MemoV2
             };
             ToolStripMenuItem miQuick = new ToolStripMenuItem("快速记一笔", null, delegate { ShowQuickNotePopup(); }) { Name = "quick" };
             ToolStripMenuItem miShow = new ToolStripMenuItem("打开备忘录", null, delegate { RestoreMainWindow(); });
+            ToolStripMenuItem miDesktop = new ToolStripMenuItem("显示桌面便利贴", null, delegate {
+                SendHostEvent("desktopNoteEnabled", new Dictionary<string, object> { { "enabled", desktopNote == null } });
+            }) { Name = "desktop" };
             ToolStripMenuItem miExit = new ToolStripMenuItem("退出备忘录", null, delegate { ExitApplication(); }) { Name = "exit" };
             ToolStripSeparator divider = new ToolStripSeparator();
-            trayMenu.Items.AddRange(new ToolStripItem[] { miQuick, miShow, divider, miExit });
+            trayMenu.Items.AddRange(new ToolStripItem[] { miQuick, miShow, miDesktop, divider, miExit });
             trayMenu.Opening += delegate {
+                miDesktop.Enabled = uiReady;
+                miDesktop.Text = desktopNote == null ? "显示桌面便利贴" : "隐藏桌面便利贴";
                 miQuick.ShortcutKeyDisplayString = hotkeyRegistered
                     ? System.Globalization.CultureInfo.InvariantCulture.TextInfo.ToTitleCase(activeHotkeySpec)
                     : "";
@@ -339,6 +351,7 @@ namespace MemoV2
                     if (openInMain) RestoreMainWindow();
                 });
             }
+            this.quickForm.SetTheme(darkTheme);
             this.quickForm.PopupAtCorner();
         }
 
@@ -349,6 +362,71 @@ namespace MemoV2
             ev["event"] = eventName;
             ev["data"] = data;
             this.webView.CoreWebView2.PostWebMessageAsJson(this.json.Serialize(ev));
+        }
+
+        string ReadLegacyDesktopDraft()
+        {
+            try { return File.ReadAllText(Path.Combine(dataDir, DesktopDraftFile), new UTF8Encoding(false, true)); }
+            catch (FileNotFoundException) { return null; }
+            catch (DirectoryNotFoundException) { return null; }
+        }
+
+        // Kept beside the library as a backup after the renderer has saved the migrated note.
+        void RetireLegacyDesktopDraft()
+        {
+            string path = Path.Combine(dataDir, DesktopDraftFile);
+            if (!File.Exists(path)) return;
+            string target = Path.Combine(dataDir, "desktop-sticky.migrated-" + DateTime.Now.ToString("yyyyMMddHHmmss") + ".txt");
+            File.Move(path, target);
+        }
+
+        void SetDesktopNote(bool enabled)
+        {
+            if (enabled == (desktopNote != null)) return;
+            if (!enabled)
+            {
+                desktopNote.Dispose();
+                desktopNote = null;
+                return;
+            }
+            if (webEnv == null) throw new IOException("界面引擎尚未就绪，请稍后再试。");
+            // The renderer's Store is the only writer. The window forwards each edit and receives the state back.
+            DesktopNoteForm form = new DesktopNoteForm(dpiScale, webEnv, delegate(CoreWebView2 core) {
+                core.Settings.AreDefaultContextMenusEnabled = false;
+                core.Settings.IsStatusBarEnabled = false;
+                core.Settings.IsZoomControlEnabled = false;
+                core.Settings.AreDevToolsEnabled = this.allowDevTools;
+                if (!this.allowDevTools) core.Settings.AreBrowserAcceleratorKeysEnabled = false;
+                core.SetVirtualHostNameToFolderMapping("app.memo", this.uiDir, CoreWebView2HostResourceAccessKind.Allow);
+                core.AddWebResourceRequestedFilter("https://media.memo/*", CoreWebView2WebResourceContext.All);
+                core.WebResourceRequested += OnMediaRequested;
+                core.NewWindowRequested += delegate(object s2, CoreWebView2NewWindowRequestedEventArgs ev) {
+                    ev.Handled = true;
+                    OpenSafeExternalUrl(ev.Uri);
+                };
+                core.Navigate(DesktopNoteForm.PageUrl);
+            }, delegate(Dictionary<string, object> msg) {
+                string type = msg.ContainsKey("type") ? Convert.ToString(msg["type"]) : "";
+                if (type == "openExternal")
+                {
+                    if (msg.ContainsKey("url")) OpenSafeExternalUrl(Convert.ToString(msg["url"]));
+                    return;
+                }
+                if (type == "open") RestoreMainWindow();
+                if (type == "togglePinOnTop")
+                    desktopPinned = msg.ContainsKey("pinned") && Convert.ToBoolean(msg["pinned"]);
+                SendHostEvent("desktopNoteAction", msg);
+            }, delegate(DesktopNoteLayout layout) {
+                desktopLayout = layout ?? new DesktopNoteLayout();
+                SaveWindowBounds();
+            });
+            try
+            {
+                form.SetTheme(darkTheme);
+                form.Present(desktopLayout, desktopPinned);
+                desktopNote = form;
+            }
+            catch { form.Dispose(); throw; }
         }
 
         string ResolveConfiguredDataDir()
@@ -439,6 +517,7 @@ namespace MemoV2
                 Directory.CreateDirectory(profileDir);
 
                 CoreWebView2Environment env = await CoreWebView2Environment.CreateAsync(null, profileDir, null);
+                webEnv = env;
                 await this.webView.EnsureCoreWebView2Async(env);
 
                 CoreWebView2 core = this.webView.CoreWebView2;
@@ -673,7 +752,39 @@ namespace MemoV2
                 case "setTheme":
                     bool dark = p.ContainsKey("dark") && Convert.ToBoolean(p["dark"]);
                     ApplyWindowTheme(dark);
+                    darkTheme = dark;
+                    if (desktopNote != null) desktopNote.SetTheme(dark);
+                    if (quickForm != null && !quickForm.IsDisposed) quickForm.SetTheme(dark);
                     return new Dictionary<string, object>();
+                case "setDesktopNote":
+                    if (p.ContainsKey("pinned")) desktopPinned = Convert.ToBoolean(p["pinned"]);
+                    string stickyError = null;
+                    try { SetDesktopNote(p.ContainsKey("enabled") && Convert.ToBoolean(p["enabled"])); }
+                    catch (IOException ex) { stickyError = ex.Message; }
+                    catch (UnauthorizedAccessException ex) { stickyError = ex.Message; }
+                    string legacyDraft = null;
+                    try { if (desktopNote != null) legacyDraft = ReadLegacyDesktopDraft(); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                    catch (DecoderFallbackException) { stickyError = "旧版桌面便利贴文件无法解码，已保留在数据目录中。"; }
+                    return new { enabled = desktopNote != null, error = stickyError, legacyDraft = legacyDraft };
+                case "setDesktopNoteState":
+                    if (desktopNote != null && p.ContainsKey("stateJson"))
+                    {
+                        string stateJson = Convert.ToString(p["stateJson"]);
+                        string color = p.ContainsKey("color") ? Convert.ToString(p["color"]) : "butter";
+                        int todoPending = p.ContainsKey("todoPending") ? Convert.ToInt32(p["todoPending"]) : 0;
+                        bool pinned = p.ContainsKey("pinned") && Convert.ToBoolean(p["pinned"]);
+                        desktopPinned = pinned;
+                        desktopNote.SetState(stateJson, color, todoPending, pinned);
+                    }
+                    return null;
+                case "setDesktopNoteStatus":
+                    if (desktopNote != null) desktopNote.SetSaveStatus(p.ContainsKey("saved") && Convert.ToBoolean(p["saved"]));
+                    return null;
+                case "retireDesktopDraft":
+                    RetireLegacyDesktopDraft();
+                    return null;
                 case "setTrayConfig":
                     // The renderer sends its tray settings after the note store has loaded.
                     uiReady = true;
@@ -1299,7 +1410,7 @@ namespace MemoV2
             if (newDir.Equals(this.mediaDir, StringComparison.OrdinalIgnoreCase) ||
                 newDir.StartsWith(this.mediaDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
                 throw new IOException("请选择当前附件目录以外的位置。");
-            if (File.Exists(targetStore) || File.Exists(targetBackup) ||
+            if (File.Exists(targetStore) || File.Exists(targetBackup) || File.Exists(Path.Combine(newDir, DesktopDraftFile)) ||
                 (Directory.Exists(newMedia) && Directory.GetFileSystemEntries(newMedia).Length != 0))
                 throw new IOException("目标目录已有笔记库或附件。请选择空文件夹，以保留两处的数据。");
 
@@ -1310,6 +1421,8 @@ namespace MemoV2
             {
                 List<string> sources = new List<string>(Directory.GetFiles(this.mediaDir));
                 if (File.Exists(this.backupPath)) sources.Add(this.backupPath);
+                string draftPath = Path.Combine(dataDir, DesktopDraftFile);
+                if (File.Exists(draftPath)) sources.Add(draftPath);
                 sources.Add(this.storePath);
                 foreach (string source in sources)
                 {
@@ -1522,6 +1635,17 @@ namespace MemoV2
                 int w = Convert.ToInt32(s["w"]);
                 int h = Convert.ToInt32(s["h"]);
                 bool max = s.ContainsKey("max") && Convert.ToBoolean(s["max"]);
+                if (s.ContainsKey("desktopMonitor")) desktopLayout.Monitor = Convert.ToString(s["desktopMonitor"]);
+                if (s.ContainsKey("desktopRight")) desktopLayout.Right = Convert.ToBoolean(s["desktopRight"]);
+                if (s.ContainsKey("desktopFraction"))
+                    desktopLayout.Fraction = Math.Max(0, Math.Min(1, Convert.ToDouble(s["desktopFraction"])));
+                if (s.ContainsKey("desktopHasPos")) desktopLayout.HasPos = Convert.ToBoolean(s["desktopHasPos"]);
+                if (s.ContainsKey("desktopXRatio"))
+                    desktopLayout.XRatio = Math.Max(0, Math.Min(1, Convert.ToDouble(s["desktopXRatio"])));
+                if (s.ContainsKey("desktopYRatio"))
+                    desktopLayout.YRatio = Math.Max(0, Math.Min(1, Convert.ToDouble(s["desktopYRatio"])));
+                if (s.ContainsKey("desktopWidth")) desktopLayout.Width = Convert.ToInt32(s["desktopWidth"]);
+                if (s.ContainsKey("desktopHeight")) desktopLayout.Height = Convert.ToInt32(s["desktopHeight"]);
                 Rectangle rect = new Rectangle(x, y, w, h);
                 bool visibleOnScreen = false;
                 foreach (Screen sc in Screen.AllScreens)
@@ -1549,6 +1673,14 @@ namespace MemoV2
                 s["w"] = b.Width;
                 s["h"] = b.Height;
                 s["max"] = (this.WindowState == FormWindowState.Maximized);
+                s["desktopMonitor"] = desktopLayout.Monitor;
+                s["desktopRight"] = desktopLayout.Right;
+                s["desktopFraction"] = desktopLayout.Fraction;
+                s["desktopHasPos"] = desktopLayout.HasPos;
+                s["desktopXRatio"] = desktopLayout.XRatio;
+                s["desktopYRatio"] = desktopLayout.YRatio;
+                s["desktopWidth"] = desktopLayout.Width;
+                s["desktopHeight"] = desktopLayout.Height;
                 File.WriteAllText(this.winStatePath, this.json.Serialize(s), new UTF8Encoding(false));
             }
             catch { }
@@ -1579,6 +1711,7 @@ namespace MemoV2
                 this.hotkeyRegistered = false;
             }
             DiscardUpdateInstaller();
+            if (desktopNote != null) desktopNote.Dispose();
             this.trayIcon.Visible = false;
             this.trayIcon.ContextMenuStrip.Dispose();
             this.trayIcon.Dispose();
@@ -1678,6 +1811,17 @@ namespace MemoV2
                     g.DrawLines(pen, new Point[] { new Point(10,14), new Point(10,12), new Point(12,12) });
                     g.DrawLines(pen, new Point[] { new Point(9,6), new Point(13,2), new Point(15,4), new Point(11,8), new Point(8,9), new Point(9,6) });
                 }
+                else if (item.Name == "desktop")
+                {
+                    using (GraphicsPath card = new GraphicsPath())
+                    {
+                        card.AddLines(new PointF[] { new PointF(2.5f, 2), new PointF(13.5f, 2), new PointF(13.5f, 10.5f),
+                            new PointF(9.5f, 14.5f), new PointF(2.5f, 14.5f) });
+                        card.CloseFigure();
+                        g.DrawPath(pen, card);
+                    }
+                    g.DrawLines(pen, new PointF[] { new PointF(9.5f, 14.5f), new PointF(9.5f, 10.5f), new PointF(13.5f, 10.5f) });
+                }
                 else
                 {
                     RoundedBox(g, new RectangleF(2.5f, 1.5f, 11, 13), 2, Color.Transparent, ink);
@@ -1746,10 +1890,22 @@ namespace MemoV2
     /* ---------------- 悬浮迷你「快速备忘录」窗口 (Quick Note) ---------------- */
     sealed class QuickNoteForm : Form
     {
+        [DllImport("dwmapi.dll")]
+        static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+        [DllImport("user32.dll")]
+        static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
         readonly TextBox txtBox;
+        readonly Panel accentBar;
+        readonly Panel bottomBar;
+        readonly Label tip;
+        readonly Button btnOpenMain;
+        readonly Button btnSave;
         public bool HasDraft { get { return !string.IsNullOrWhiteSpace(txtBox.Text); } }
         readonly Action<string, bool> onSave;
         readonly float s;
+        bool dark;
 
         int S(int v) { return (int)Math.Round(v * s); }
 
@@ -1769,14 +1925,14 @@ namespace MemoV2
             KeyPreview = true;
             if (icon != null) Icon = icon;
 
-            Panel accentBar = new Panel
+            this.accentBar = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = S(5),
+                Height = S(4),
                 BackColor = Color.FromArgb(245, 184, 0)
             };
 
-            Panel bottomBar = new Panel
+            this.bottomBar = new Panel
             {
                 Dock = DockStyle.Bottom,
                 Height = S(42),
@@ -1784,9 +1940,9 @@ namespace MemoV2
                 Padding = new Padding(S(10), S(6), S(10), S(6))
             };
 
-            Label tip = new Label
+            this.tip = new Label
             {
-                Text = "Ctrl+Enter 快速保存 · Esc 隐藏",
+                Text = "Ctrl+Enter 保存 · Esc 隐藏",
                 ForeColor = Color.FromArgb(142, 142, 147),
                 Font = new Font("Microsoft YaHei UI", 8.5f),
                 Dock = DockStyle.Left,
@@ -1795,7 +1951,7 @@ namespace MemoV2
                 TextAlign = ContentAlignment.MiddleLeft
             };
 
-            Button btnOpenMain = new Button
+            this.btnOpenMain = new Button
             {
                 Text = "主窗口编辑",
                 Dock = DockStyle.Right,
@@ -1811,7 +1967,7 @@ namespace MemoV2
 
             Panel gap = new Panel { Dock = DockStyle.Right, Width = S(6) };
 
-            Button btnSave = new Button
+            this.btnSave = new Button
             {
                 Text = "保存",
                 Dock = DockStyle.Right,
@@ -1845,14 +2001,20 @@ namespace MemoV2
                 BackColor = Color.FromArgb(255, 253, 245),
                 ForeColor = Color.FromArgb(29, 29, 31),
                 Font = new Font("Microsoft YaHei UI", 10.5f),
-                ScrollBars = ScrollBars.Vertical,
+                ScrollBars = ScrollBars.None,
                 Dock = DockStyle.Fill
+            };
+            this.txtBox.MouseWheel += delegate(object sender, MouseEventArgs e)
+            {
+                if (e.Delta != 0 && this.txtBox.IsHandleCreated)
+                    SendMessage(this.txtBox.Handle, 0x00B6, IntPtr.Zero, (IntPtr)(e.Delta > 0 ? -2 : 2));
             };
             bodyWrap.Controls.Add(this.txtBox);
 
             Controls.Add(bodyWrap);
             Controls.Add(bottomBar);
             Controls.Add(accentBar);
+            ApplyTheme();
 
             this.KeyDown += delegate(object sender, KeyEventArgs e)
             {
@@ -1876,6 +2038,66 @@ namespace MemoV2
                     this.Hide();
                 }
             };
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            ApplyTitleBarTheme();
+        }
+
+        public void SetTheme(bool darkTheme)
+        {
+            this.dark = darkTheme;
+            ApplyTheme();
+            if (IsHandleCreated) ApplyTitleBarTheme();
+        }
+
+        void ApplyTitleBarTheme()
+        {
+            try
+            {
+                int val = dark ? 1 : 0;
+                if (DwmSetWindowAttribute(Handle, 20, ref val, sizeof(int)) != 0)
+                    DwmSetWindowAttribute(Handle, 19, ref val, sizeof(int));
+                int round = 2;
+                DwmSetWindowAttribute(Handle, 33, ref round, sizeof(int));
+            }
+            catch { }
+        }
+
+        void ApplyTheme()
+        {
+            if (SystemInformation.HighContrast)
+            {
+                BackColor = SystemColors.Window;
+                txtBox.BackColor = SystemColors.Window;
+                txtBox.ForeColor = SystemColors.WindowText;
+                bottomBar.BackColor = SystemColors.Control;
+                tip.ForeColor = SystemColors.GrayText;
+                btnOpenMain.BackColor = SystemColors.ButtonFace;
+                btnOpenMain.ForeColor = SystemColors.ControlText;
+                btnOpenMain.FlatAppearance.BorderColor = SystemColors.WindowFrame;
+                accentBar.BackColor = SystemColors.Highlight;
+                btnSave.BackColor = SystemColors.Highlight;
+                btnSave.ForeColor = SystemColors.HighlightText;
+                return;
+            }
+            Color bg = dark ? Color.FromArgb(30, 30, 32) : Color.FromArgb(255, 253, 244);
+            Color fg = dark ? Color.FromArgb(245, 245, 247) : Color.FromArgb(29, 29, 31);
+            Color barBg = dark ? Color.FromArgb(38, 38, 41) : Color.FromArgb(248, 245, 234);
+            Color accent = dark ? Color.FromArgb(255, 214, 10) : Color.FromArgb(245, 184, 0);
+            BackColor = bg;
+            txtBox.BackColor = bg;
+            txtBox.ForeColor = fg;
+            bottomBar.BackColor = barBg;
+            tip.ForeColor = dark ? Color.FromArgb(168, 168, 174) : Color.FromArgb(128, 128, 134);
+            accentBar.BackColor = accent;
+            btnSave.BackColor = accent;
+            btnSave.ForeColor = Color.FromArgb(29, 29, 31);
+            btnOpenMain.BackColor = dark ? Color.FromArgb(52, 52, 56) : Color.White;
+            btnOpenMain.ForeColor = dark ? Color.FromArgb(235, 235, 240) : Color.FromArgb(60, 60, 67);
+            btnOpenMain.FlatAppearance.BorderColor = dark ? Color.FromArgb(78, 78, 84) : Color.FromArgb(215, 215, 220);
         }
 
         public void PopupAtCorner()

@@ -187,8 +187,8 @@ button { background: none; border: none; padding: 0; cursor: pointer; }
 @container editor-actions (max-width: 365px) {
   #btn-table, #btn-image, #btn-attach, #btn-sketch { display: none; }
 }
-@container editor-actions (max-width: 237px) {
-  #btn-lock, #btn-share, .editor-actions .tb-sep { display: none; }
+@container editor-actions (max-width: 268px) {
+  #btn-sticky, #btn-lock, #btn-share, .editor-actions .tb-sep { display: none; }
 }
 @container editor-actions (max-width: 160px) {
   #btn-undo, #btn-redo { display: none; }
@@ -350,9 +350,9 @@ button { background: none; border: none; padding: 0; cursor: pointer; }
 
 .ni-body { flex: 1; min-width: 0; }
 .ni-row1 { display: flex; align-items: center; gap: 5px; }
-.ni-lock, .ni-pin { color: var(--text-2); display: inline-flex; flex-shrink: 0; }
-.ni-lock .ic, .ni-pin .ic { width: 13px; height: 13px; }
-.ni-pin { color: var(--accent); }
+.ni-lock, .ni-pin, .ni-sticky { color: var(--text-2); display: inline-flex; flex-shrink: 0; }
+.ni-lock .ic, .ni-pin .ic, .ni-sticky .ic { width: 13px; height: 13px; }
+.ni-pin, .ni-sticky { color: var(--accent); }
 .ni-title {
   font-size: 14px; font-weight: 600; color: var(--text-1);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1;
@@ -883,14 +883,22 @@ button { background: none; border: none; padding: 0; cursor: pointer; }
   position: fixed; z-index: 300; pointer-events: none;
   background: rgba(28, 28, 30, 0.92); color: #F5F5F7;
   font-size: 12px; padding: 4px 8px; border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22); white-space: nowrap;
 }
 .toast {
   position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%) translateY(8px);
   z-index: 350; pointer-events: none; opacity: 0; transition: opacity .18s, transform .18s;
   background: rgba(28, 28, 30, 0.92); color: #F5F5F7;
+  border: 1px solid rgba(255, 255, 255, 0.12);
   font-size: 13px; font-weight: 500; padding: 8px 16px; border-radius: 99px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+}
+[data-theme="dark"] .tooltip,
+[data-theme="dark"] .toast {
+  background: rgba(54, 54, 58, 0.96);
+  border-color: rgba(255, 255, 255, 0.16);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48);
 }
 .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 

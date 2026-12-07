@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light" data-sticky-color="butter">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>桌面便利贴</title>
+<link rel="stylesheet" href="css/app.css">
+<link rel="stylesheet" href="css/sticky.css">
+</head>
+<body>
+<div class="st-card">
+  <header class="st-bar" id="st-bar">
+    <button id="st-switcher-btn" class="st-switcher-btn" type="button" aria-expanded="false" aria-controls="st-drawer" data-tip="切换或管理便利贴">
+      <span class="st-dot" aria-hidden="true"></span>
+      <span id="st-title" class="st-title">桌面便利贴</span>
+      <span id="st-switcher-chev" class="st-chev" aria-hidden="true"></span>
+    </button>
+    <div class="st-drag-spacer" aria-hidden="true"></div>
+    <div class="st-actions">
+      <button id="st-new" class="st-btn" type="button" aria-label="新建便利贴" data-tip="新建便利贴"></button>
+      <button id="st-color" class="st-btn st-color-btn" type="button" aria-label="便签颜色" data-tip="更换便签颜色">
+        <span class="st-color-ring" aria-hidden="true"></span>
+      </button>
+      <button id="st-pin" class="st-btn" type="button" aria-label="固定在屏幕前端" aria-pressed="false" data-tip="固定在屏幕前端"></button>
+      <button id="st-open" class="st-btn" type="button" aria-label="在备忘录中打开" data-tip="在备忘录中打开"></button>
+      <button id="st-collapse" class="st-btn" type="button" aria-label="收起至屏幕边缘" data-tip="收起至屏幕边缘 (Esc)"></button>
+    </div>
+  </header>
+
+  <main class="st-body">
+    <div id="st-editor" class="editor st-editor" spellcheck="false" role="textbox" aria-multiline="true"
+      aria-label="便利贴正文" data-placeholder="记下想法、待办或粘贴内容…"></div>
+
+    <div id="st-lock-state" class="st-lock-state" hidden>
+      <div id="st-lock-icon" class="st-lock-icon" aria-hidden="true"></div>
+      <div id="st-lock-msg" class="st-lock-msg">已锁定</div>
+      <button id="st-unlock-open" class="primary-btn st-unlock-btn" type="button">在备忘录中解锁</button>
+    </div>
+
+    <section id="st-drawer" class="st-drawer" aria-label="便利贴列表" hidden>
+      <div class="st-drawer-top">
+        <div class="search st-drawer-search">
+          <span id="st-drawer-search-ic" class="search-ic" aria-hidden="true"></span>
+          <input id="st-drawer-query" type="text" placeholder="搜索便利贴或备忘录…" autocomplete="off" spellcheck="false">
+        </div>
+        <button id="st-drawer-new" class="st-drawer-new" type="button">+ 新建</button>
+      </div>
+      <div id="st-drawer-list" class="st-drawer-list"></div>
+    </section>
+  </main>
+
+  <footer id="st-foot" class="st-foot">
+    <nav id="st-tools" class="st-tools" aria-label="快捷格式">
+      <button type="button" data-action="h1" data-tip="标题 (行内切换)">
+        <span class="st-fmt-t">T</span>
+      </button>
+      <button type="button" data-action="bold" data-tip="加粗 (Ctrl+B)">
+        <span class="st-fmt-b">B</span>
+      </button>
+      <button type="button" data-action="highlight" data-tip="高亮标记 (Ctrl+Shift+E)">
+        <span class="st-fmt-hl">A</span>
+      </button>
+      <button type="button" data-action="dash" data-tip="项目列表"></button>
+      <button type="button" data-action="checklist" data-tip="待办清单 (Ctrl+Shift+L)"></button>
+      <button type="button" data-action="undo" data-tip="撤销 (Ctrl+Z)"></button>
+    </nav>
+    <div class="st-meta">
+      <span id="st-todo-badge" class="st-todo-badge" hidden></span>
+      <span id="st-status" class="st-status" role="status"></span>
+    </div>
+  </footer>
+
+  <div id="st-hint" class="st-hint" hidden></div>
+
+  <div class="st-resize st-resize-l" data-dir="l" aria-hidden="true"></div>
+  <div class="st-resize st-resize-r" data-dir="r" aria-hidden="true"></div>
+  <div class="st-resize st-resize-b" data-dir="b" aria-hidden="true"></div>
+  <div class="st-resize st-resize-bl" data-dir="bl" aria-hidden="true"></div>
+  <div class="st-resize st-resize-br" data-dir="br" aria-hidden="true">
+    <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M10.5 3.5L3.5 10.5M10.5 7.5L7.5 10.5"/></svg>
+  </div>
+</div>
+
+<div id="popover-layer"></div>
+<div id="tooltip" class="tooltip" hidden></div>
+<div id="toast" class="toast" role="status" hidden></div>
+
+<script src="js/util.js"></script>
+<script src="js/sticky.js"></script>
+</body>
+</html>

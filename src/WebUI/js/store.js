@@ -232,6 +232,11 @@ const Store = (function () {
     viewMode: 'list',
     closeToTray: true,
     quickNoteHotkey: 'ctrl+alt+n',
+    desktopNoteEnabled: true,
+    desktopNoteId: null,
+    desktopStickyIds: [],
+    desktopStickyPinned: false,
+    desktopPendingColor: 'butter',
   };
 
   function makeInitialStore() {
@@ -278,7 +283,9 @@ const Store = (function () {
     const tags = extractTags(text);
     const checkItems = $$('ul.checklist > li', t.content);
     const hasChecklist = checkItems.length > 0;
-    const hasUnchecked = checkItems.some(li => li.getAttribute('data-checked') !== 'true');
+    const todoTotal = checkItems.length;
+    const todoDone = checkItems.filter(li => li.getAttribute('data-checked') === 'true').length;
+    const hasUnchecked = todoDone < todoTotal;
 
     const attachments = [];
     $$('img', t.content).forEach(im => {
@@ -326,6 +333,8 @@ const Store = (function () {
       attachments,
       hasChecklist,
       hasUnchecked,
+      todoTotal,
+      todoDone,
       hasAttachment,
       thumb,
     };
@@ -880,9 +889,19 @@ const Store = (function () {
 
   function trashNotes(ids) {
     const now = Date.now();
+    const cleanDesktopRefs = (removedSet) => {
+      if (Array.isArray(data.settings.desktopStickyIds)) {
+        data.settings.desktopStickyIds = data.settings.desktopStickyIds.filter(id => !removedSet.has(id));
+      }
+      if (removedSet.has(data.settings.desktopNoteId)) {
+        data.settings.desktopNoteId = (data.settings.desktopStickyIds && data.settings.desktopStickyIds[0]) || null;
+      }
+    };
+    const trashedSet = new Set();
     ids.forEach(id => {
       const n = getNote(id);
       if (!n) return;
+      trashedSet.add(id);
       if (isNoteEmpty(n)) {
         data.notes = data.notes.filter(x => x.id !== id);
       } else {
@@ -890,6 +909,7 @@ const Store = (function () {
         n.pinned = false;
       }
     });
+    cleanDesktopRefs(trashedSet);
     saveDebounced();
   }
 
@@ -910,6 +930,12 @@ const Store = (function () {
   function purgeNotes(ids) {
     const set = new Set(ids);
     data.notes = data.notes.filter(n => !set.has(n.id));
+    if (Array.isArray(data.settings.desktopStickyIds)) {
+      data.settings.desktopStickyIds = data.settings.desktopStickyIds.filter(id => !set.has(id));
+    }
+    if (set.has(data.settings.desktopNoteId)) {
+      data.settings.desktopNoteId = (data.settings.desktopStickyIds && data.settings.desktopStickyIds[0]) || null;
+    }
     ids.forEach(id => {
       sessionHtml.delete(id);
       pendingEncryptedEdits.delete(id);

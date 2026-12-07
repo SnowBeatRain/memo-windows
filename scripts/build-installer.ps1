@@ -49,6 +49,7 @@ $mainArgs = @(
     $verCs,
     (Join-Path $repoRoot 'src\App\ReleaseUpdate.cs'),
     (Join-Path $repoRoot 'src\App\FolderMediaFiles.cs'),
+    (Join-Path $repoRoot 'src\App\DesktopNoteForm.cs'),
     (Join-Path $repoRoot 'src\App\Program.cs')
 )
 & $csc @mainArgs
