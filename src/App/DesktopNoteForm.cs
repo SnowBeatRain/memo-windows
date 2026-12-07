@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
-using System.Text;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
@@ -11,7 +10,7 @@ using Microsoft.Web.WebView2.WinForms;
 
 namespace MemoV2
 {
-    sealed class DesktopNoteLayout
+    internal sealed class DesktopNoteLayout
     {
         public string Monitor = "";
         public bool Right = true;
@@ -23,8 +22,10 @@ namespace MemoV2
         public int Height = 400;
     }
 
-    sealed class DesktopNoteForm : Form
+    internal sealed class DesktopNoteForm : Form
     {
+        delegate void WinEventDelegate(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime);
+
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
         [DllImport("user32.dll")] static extern bool IsChild(IntPtr parent, IntPtr child);
@@ -34,8 +35,18 @@ namespace MemoV2
         [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
         [DllImport("user32.dll")]
         static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+        [DllImport("user32.dll")]
+        static extern IntPtr SetWinEventHook(uint eventMin, uint eventMax, IntPtr hmodWinEventProc, WinEventDelegate lpfnWinEventProc, uint idProcess, uint idThread, uint dwFlags);
+        [DllImport("user32.dll")]
+        static extern bool UnhookWinEvent(IntPtr hWinEventHook);
         [DllImport("dwmapi.dll")]
         static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+
+        const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
+        const uint EVENT_SYSTEM_MINIMIZESTART = 0x0016;
+        const uint EVENT_SYSTEM_MINIMIZEEND = 0x0017;
+        const uint WINEVENT_OUTOFCONTEXT = 0x0000;
+        const int WM_DPICHANGED = 0x02E0;
 
         public const string PageUrl = "https://app.memo/sticky.html";
         const int HeaderHeight = 38; // matches .st-bar in sticky.css
@@ -48,7 +59,7 @@ namespace MemoV2
         const int MinHeight = 232;
         const int MaxHeight = 820;
 
-        readonly float scale;
+        float scale;
         readonly CoreWebView2Environment environment;
         readonly Action<CoreWebView2> setupView;
         readonly Action<Dictionary<string, object>> pageAction;
@@ -57,24 +68,32 @@ namespace MemoV2
         readonly Panel card;
         readonly WebView2 view;
         readonly ToolTip tips = new ToolTip();
-        readonly Timer desktopTimer = new Timer { Interval = 140 };
-        readonly Timer dragTimer = new Timer { Interval = 10 };
+        readonly Timer fallbackTimer = new Timer { Interval = 1000 };
+        readonly Timer dragTimer = new Timer { Interval = 16 };
         readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+
+        // Keep delegates rooted so GC never collects WinEvent callbacks while hooks are active.
+        readonly WinEventDelegate winEventCallback;
+        IntPtr fgHook = IntPtr.Zero;
+        IntPtr minHook = IntPtr.Zero;
 
         bool expanded, pinnedOnTop, right = true, dark, pageReady;
         bool webDrag, webResize, edgeHovered;
         string resizeDir = "";
         string stateMessage;
         string themeColor = "butter";
+        string noteTitle = "";
         int todoPending = 0;
         string monitor = "";
         double fraction = .22;
         bool hasPos;
         double xRatio = .96, yRatio = .08;
         int cardWidth = DefaultWidth, cardHeight = DefaultHeight;
+        int lastEdgeW = -1, lastEdgeH = -1;
+        bool lastEdgeRight = true;
         IntPtr lastForeground, returnFocus;
         Control dragSource;
-        Point press, offset;
+        Point press, offset, lastDragMouse;
         Rectangle startBounds;
         bool moved;
 
@@ -85,7 +104,6 @@ namespace MemoV2
             get
             {
                 CreateParams p = base.CreateParams;
-                // Passive startup and layer changes must not activate this window.
                 p.ExStyle |= 0x80 | 0x08; // WS_EX_TOOLWINDOW | WS_EX_TOPMOST
                 p.ClassStyle |= 0x20000; // CS_DROPSHADOW
                 return p;
@@ -104,6 +122,7 @@ namespace MemoV2
             this.setupView = setupView;
             this.pageAction = pageAction;
             this.layoutChanged = layoutChanged;
+            this.winEventCallback = OnWinEvent;
 
             Text = "桌面便利贴";
             FormBorderStyle = FormBorderStyle.None;
@@ -132,7 +151,6 @@ namespace MemoV2
             tips.SetToolTip(edge, "点击展开便利贴 · 拖动可调整位置");
             BindEdgeDrag(edge);
 
-            // The card is a web page so it shares the main window's styles and rich editing.
             card = new Panel { Dock = DockStyle.Fill };
             view = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(255, 253, 244) };
             card.Controls.Add(view);
@@ -140,7 +158,7 @@ namespace MemoV2
             Controls.Add(edge);
             ApplyColors();
 
-            desktopTimer.Tick += delegate { FollowDesktop(); };
+            fallbackTimer.Tick += delegate { FollowDesktop(); };
             dragTimer.Tick += delegate { FollowPointerOp(); };
         }
 
@@ -166,11 +184,38 @@ namespace MemoV2
             InitView();
         }
 
+        void InstallWindowHooks()
+        {
+            if (fgHook == IntPtr.Zero)
+            {
+                fgHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, winEventCallback, 0, 0, WINEVENT_OUTOFCONTEXT);
+            }
+            if (minHook == IntPtr.Zero)
+            {
+                minHook = SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, IntPtr.Zero, winEventCallback, 0, 0, WINEVENT_OUTOFCONTEXT);
+            }
+            // Only fall back to polling if OS hooks failed to install.
+            if (fgHook == IntPtr.Zero && !fallbackTimer.Enabled) fallbackTimer.Start();
+        }
+
+        void UninstallWindowHooks()
+        {
+            if (fgHook != IntPtr.Zero) { UnhookWinEvent(fgHook); fgHook = IntPtr.Zero; }
+            if (minHook != IntPtr.Zero) { UnhookWinEvent(minHook); minHook = IntPtr.Zero; }
+            fallbackTimer.Stop();
+        }
+
+        void OnWinEvent(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime)
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            FollowDesktop();
+        }
+
         async void InitView()
         {
             try
             {
-                IntPtr unused = view.Handle; // the card starts hidden; the browser still needs a host window
+                IntPtr unused = view.Handle;
                 await view.EnsureCoreWebView2Async(environment);
             }
             catch (Exception) { return; }
@@ -179,6 +224,13 @@ namespace MemoV2
             core.NavigationStarting += delegate(object sender, CoreWebView2NavigationStartingEventArgs e) {
                 if (e.Uri != PageUrl) e.Cancel = true;
                 else pageReady = false;
+            };
+            core.ProcessFailed += delegate(object sender, CoreWebView2ProcessFailedEventArgs e) {
+                pageReady = false;
+                if (!IsDisposed && view.CoreWebView2 != null)
+                {
+                    try { view.CoreWebView2.Reload(); } catch { }
+                }
             };
             core.WebMessageReceived += OnPageMessage;
             setupView(core);
@@ -259,9 +311,31 @@ namespace MemoV2
             }));
         }
 
-        public void SetState(string message, string color, int pendingTodos, bool pinned)
+        public void PostRawMessage(string messageJson)
+        {
+            if (!string.IsNullOrEmpty(messageJson)) Post(messageJson);
+        }
+
+        void UpdateEdgeTooltip()
+        {
+            string label = string.IsNullOrEmpty(noteTitle) ? "桌面便利贴" : noteTitle;
+            if (label.Length > 24) label = label.Substring(0, 24) + "…";
+            string text = todoPending > 0
+                ? string.Format("{0}（{1} 项待办）· 点击展开 / 拖动调位置", label, todoPending)
+                : string.Format("{0} · 点击展开 / 拖动调位置", label);
+            tips.SetToolTip(edge, text);
+        }
+
+        public void SetState(string message, string color, int pendingTodos, bool pinned, string title)
         {
             stateMessage = message;
+            bool tipChanged = false;
+            string nextTitle = title ?? "";
+            if (nextTitle != noteTitle)
+            {
+                noteTitle = nextTitle;
+                tipChanged = true;
+            }
             if (!string.IsNullOrEmpty(color) && color != themeColor)
             {
                 themeColor = color;
@@ -271,7 +345,9 @@ namespace MemoV2
             {
                 todoPending = pendingTodos;
                 edge.Invalidate();
+                tipChanged = true;
             }
+            if (tipChanged) UpdateEdgeTooltip();
             if (pinned != pinnedOnTop)
             {
                 pinnedOnTop = pinned;
@@ -334,7 +410,7 @@ namespace MemoV2
                         tabBg = Color.FromArgb(255, 126, 162);
                         tabInk = Color.FromArgb(74, 20, 38);
                         break;
-                    default: // butter
+                    default:
                         bgColor = Color.FromArgb(38, 36, 28);
                         tabBg = Color.FromArgb(255, 214, 10);
                         tabInk = Color.FromArgb(74, 58, 0);
@@ -374,7 +450,7 @@ namespace MemoV2
                     tabBg = Color.FromArgb(218, 72, 112);
                     tabInk = Color.White;
                     break;
-                default: // butter
+                default:
                     borderColor = Color.FromArgb(228, 206, 140);
                     bgColor = Color.FromArgb(255, 253, 244);
                     tabBg = Color.FromArgb(245, 184, 0);
@@ -412,14 +488,12 @@ namespace MemoV2
             int cx = w / 2;
             int cy = h / 2;
 
-            // Subtle interior rim so the handle stays distinct over bright or dark windows.
             using (Pen rim = new Pen(Color.FromArgb(55, tabInk), 1f))
             {
                 int rimX = right ? 0 : w - 1;
                 g.DrawLine(rim, rimX, S(6), rimX, h - S(6));
             }
 
-            // Three clean grip dots, with an accent dot if unchecked todos remain.
             int dotR = Math.Max(2, S(2));
             int gap = S(7);
             using (SolidBrush br = new SolidBrush(Color.FromArgb(210, tabInk)))
@@ -446,7 +520,6 @@ namespace MemoV2
             GraphicsPath path = new GraphicsPath();
             if (right)
             {
-                // Rounded on the left (screen-facing), flush on the right screen edge.
                 path.AddArc(0, 0, d, d, 180, 90);
                 path.AddLine(d / 2, 0, w, 0);
                 path.AddLine(w, 0, w, h);
@@ -455,7 +528,6 @@ namespace MemoV2
             }
             else
             {
-                // Flush on the left screen edge, rounded on the right (screen-facing).
                 path.AddLine(0, 0, w - d / 2, 0);
                 path.AddArc(w - d, 0, d, d, 270, 90);
                 path.AddArc(w - d, h - d, d, d, 0, 90);
@@ -469,6 +541,8 @@ namespace MemoV2
         {
             if (showCard)
             {
+                lastEdgeW = -1;
+                lastEdgeH = -1;
                 if (Region != null)
                 {
                     Region old = Region;
@@ -477,6 +551,10 @@ namespace MemoV2
                 }
                 return;
             }
+            if (Region != null && Width == lastEdgeW && Height == lastEdgeH && right == lastEdgeRight) return;
+            lastEdgeW = Width;
+            lastEdgeH = Height;
+            lastEdgeRight = right;
             using (GraphicsPath path = BuildEdgePath(Width, Height))
             {
                 Region old = Region;
@@ -504,13 +582,13 @@ namespace MemoV2
             if (!IsOwnWindow(lastForeground)) returnFocus = lastForeground;
             Arrange();
             if (!Visible) Show();
-            desktopTimer.Start();
+            InstallWindowHooks();
             PostViewState();
         }
 
         void FollowDesktop()
         {
-            if (dragSource != null || webDrag || webResize) return;
+            if (IsDisposed || !IsHandleCreated || dragSource != null || webDrag || webResize) return;
             IntPtr fg = GetForegroundWindow();
             if (fg != IntPtr.Zero && fg != lastForeground)
             {
@@ -541,7 +619,7 @@ namespace MemoV2
             if ((expanded || pinnedOnTop) && IsHandleCreated)
             {
                 SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0,
-                    activate ? (uint)0x0003 : (uint)0x0013); // NOMOVE | NOSIZE
+                    activate ? (uint)0x0003 : (uint)0x0013);
                 if (activate) ActivateForm();
             }
         }
@@ -554,38 +632,59 @@ namespace MemoV2
         void Arrange()
         {
             bool showCard = expanded || pinnedOnTop;
-            Padding = showCard ? new Padding(1) : Padding.Empty;
-            card.Visible = showCard;
-            edge.Visible = !showCard;
-            if ((dragSource != null || webDrag || webResize) && moved) return;
-            Screen screen = ActiveScreen();
-            Rectangle area = screen.WorkingArea;
-            if (!showCard)
+            if ((dragSource != null || webDrag || webResize) && moved)
             {
-                int ew = Math.Min(area.Width, S(EdgeWidth));
-                int eh = Math.Min(area.Height, S(EdgeHeight));
-                int ex = right ? area.Right - ew : area.Left;
-                int ey = area.Top + (int)Math.Round(fraction * Math.Max(0, area.Height - eh));
-                Bounds = new Rectangle(ex, ey, ew, eh);
-                UpdateEdgeRegion(false);
+                Padding = showCard ? new Padding(1) : Padding.Empty;
+                card.Visible = showCard;
+                edge.Visible = !showCard;
                 return;
             }
-            int w = Math.Min(area.Width, S(cardWidth));
-            int h = Math.Min(area.Height, S(cardHeight));
-            int x, y;
-            if (hasPos)
+            Screen screen = ActiveScreen();
+            Rectangle area = screen.WorkingArea;
+            SuspendLayout();
+            try
             {
-                x = area.Left + (int)Math.Round(xRatio * Math.Max(0, area.Width - w));
-                y = area.Top + (int)Math.Round(yRatio * Math.Max(0, area.Height - h));
+                if (!showCard)
+                {
+                    int ew = Math.Min(area.Width, S(EdgeWidth));
+                    int eh = Math.Min(area.Height, S(EdgeHeight));
+                    int ex = right ? area.Right - ew : area.Left;
+                    int ey = area.Top + (int)Math.Round(fraction * Math.Max(0, area.Height - eh));
+                    Rectangle target = new Rectangle(ex, ey, ew, eh);
+                    // Hide card before shrinking so WebView2 does not flash or reflow at edge size.
+                    card.Visible = false;
+                    Padding = Padding.Empty;
+                    if (Bounds != target) Bounds = target;
+                    UpdateEdgeRegion(false);
+                    edge.Visible = true;
+                    return;
+                }
+                int w = Math.Min(area.Width, S(cardWidth));
+                int h = Math.Min(area.Height, S(cardHeight));
+                int x, y;
+                if (hasPos)
+                {
+                    x = area.Left + (int)Math.Round(xRatio * Math.Max(0, area.Width - w));
+                    y = area.Top + (int)Math.Round(yRatio * Math.Max(0, area.Height - h));
+                }
+                else
+                {
+                    int margin = S(20);
+                    x = right ? Math.Max(area.Left, area.Right - w - margin) : Math.Min(area.Right - w, area.Left + margin);
+                    y = Math.Min(area.Bottom - h, area.Top + S(44));
+                }
+                Rectangle cardRect = new Rectangle(x, y, w, h);
+                // Unclip and resize before revealing card to avoid a clipped frame or double WebView2 resize.
+                edge.Visible = false;
+                UpdateEdgeRegion(true);
+                Padding = new Padding(1);
+                if (Bounds != cardRect) Bounds = cardRect;
+                card.Visible = true;
             }
-            else
+            finally
             {
-                int margin = S(20);
-                x = right ? Math.Max(area.Left, area.Right - w - margin) : Math.Min(area.Right - w, area.Left + margin);
-                y = Math.Min(area.Bottom - h, area.Top + S(44));
+                ResumeLayout(true);
             }
-            Bounds = new Rectangle(x, y, w, h);
-            UpdateEdgeRegion(true);
         }
 
         DesktopNoteLayout BuildLayout()
@@ -639,13 +738,13 @@ namespace MemoV2
             layoutChanged(BuildLayout());
         }
 
-        // The page owns the mouse capture, so drag and resize track the cursor from here.
         void StartWebDrag()
         {
             if (dragSource != null || webDrag || webResize) return;
             webDrag = true;
             moved = false;
             press = Cursor.Position;
+            lastDragMouse = press;
             offset = new Point(press.X - Left, press.Y - Top);
             dragTimer.Start();
         }
@@ -657,6 +756,7 @@ namespace MemoV2
             resizeDir = dir ?? "br";
             moved = false;
             press = Cursor.Position;
+            lastDragMouse = press;
             startBounds = Bounds;
             dragTimer.Start();
         }
@@ -669,10 +769,8 @@ namespace MemoV2
             dragTimer.Stop();
             webDrag = false;
             webResize = false;
-            if (moved)
-            {
-                if (wasResize || wasDrag) CommitCardGeometry(Cursor.Position);
-            }
+            if (moved && (wasResize || wasDrag))
+                CommitCardGeometry(Cursor.Position);
             moved = false;
         }
 
@@ -684,11 +782,12 @@ namespace MemoV2
             if (!moved && (Math.Abs(mouse.X - press.X) >= threshold.Width / 2 || Math.Abs(mouse.Y - press.Y) >= threshold.Height / 2))
                 moved = true;
 
-            if (moved)
+            if (moved && mouse != lastDragMouse)
             {
+                lastDragMouse = mouse;
                 if (webDrag)
                 {
-                    SetWindowPos(Handle, IntPtr.Zero, mouse.X - offset.X, mouse.Y - offset.Y, 0, 0, 0x0015); // NOSIZE | NOZORDER | NOACTIVATE
+                    SetWindowPos(Handle, IntPtr.Zero, mouse.X - offset.X, mouse.Y - offset.Y, 0, 0, 0x0015);
                 }
                 else if (webResize)
                 {
@@ -711,7 +810,7 @@ namespace MemoV2
                     {
                         height = Math.Max(minH, Math.Min(maxH, startBounds.Height + dy));
                     }
-                    SetWindowPos(Handle, IntPtr.Zero, left, top, width, height, 0x0014); // NOZORDER | NOACTIVATE
+                    SetWindowPos(Handle, IntPtr.Zero, left, top, width, height, 0x0014);
                 }
             }
 
@@ -780,7 +879,6 @@ namespace MemoV2
             return base.ProcessCmdKey(ref msg, keyData);
         }
 
-        // Clicking the edge strip or the card header only previews or drags. Body controls take focus.
         bool AcceptsFocusAt(Point point)
         {
             if (card == null || !card.Visible) return false;
@@ -794,6 +892,16 @@ namespace MemoV2
             {
                 m.Result = new IntPtr(3); // MA_NOACTIVATE
                 return;
+            }
+            if (m.Msg == WM_DPICHANGED)
+            {
+                int newDpi = (int)(m.WParam.ToInt64() & 0xFFFF);
+                if (newDpi >= 96)
+                {
+                    scale = newDpi / 96f;
+                    if (IsHandleCreated && !Disposing && !IsDisposed)
+                        BeginInvoke((Action)delegate { if (!IsDisposed) Arrange(); });
+                }
             }
             base.WndProc(ref m);
             if ((m.Msg == 0x007E || m.Msg == 0x001A) && IsHandleCreated && !Disposing && !IsDisposed)
@@ -810,7 +918,13 @@ namespace MemoV2
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { desktopTimer.Dispose(); dragTimer.Dispose(); tips.Dispose(); }
+            if (disposing)
+            {
+                UninstallWindowHooks();
+                fallbackTimer.Dispose();
+                dragTimer.Dispose();
+                tips.Dispose();
+            }
             base.Dispose(disposing);
         }
     }

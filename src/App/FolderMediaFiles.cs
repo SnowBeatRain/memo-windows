@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -10,37 +11,65 @@ namespace MemoV2
     // ciphertext lives on disk. Names are bound to each file's authentication key.
     internal sealed class FolderMediaFiles
     {
+        readonly object keyLock = new object();
         byte[] master;
+
         public void SetKey(string encoded)
         {
             byte[] next = string.IsNullOrEmpty(encoded) ? null : Convert.FromBase64String(encoded);
             if (next != null && next.Length != 32) throw new CryptographicException("附件密钥无效。");
-            if (master != null) Array.Clear(master, 0, master.Length);
-            master = next;
+            lock (keyLock)
+            {
+                if (master != null) Array.Clear(master, 0, master.Length);
+                master = next;
+            }
         }
 
         byte[] Derive(string purpose)
         {
-            if (master == null) throw new InvalidOperationException("请先解锁文件夹。");
-            using (HMACSHA256 hmac = new HMACSHA256(master))
-                return hmac.ComputeHash(Encoding.UTF8.GetBytes("memo-folder-media/v1/" + purpose));
+            byte[] snapshot;
+            lock (keyLock)
+            {
+                if (master == null) throw new InvalidOperationException("请先解锁文件夹。");
+                snapshot = (byte[])master.Clone();
+            }
+            try
+            {
+                using (HMACSHA256 hmac = new HMACSHA256(snapshot))
+                    return hmac.ComputeHash(Encoding.UTF8.GetBytes("memo-folder-media/v1/" + purpose));
+            }
+            finally
+            {
+                Array.Clear(snapshot, 0, snapshot.Length);
+            }
+        }
+
+        public static bool IsValidMediaName(string name)
+        {
+            return Regex.IsMatch(name ?? "", @"\A(?:sketch_)?[0-9]{8}_[0-9]{6}_[a-fA-F0-9]{8}\.[a-zA-Z0-9]+\z");
         }
 
         public static string PlainPath(string directory, string name)
         {
-            if (!Regex.IsMatch(name ?? "", @"\A(?:sketch_)?[0-9]{8}_[0-9]{6}_[a-fA-F0-9]{8}\.[a-zA-Z0-9]+\z"))
+            if (!IsValidMediaName(name))
                 throw new InvalidDataException("本地附件名称无效。");
             return Path.Combine(directory, name);
         }
 
-        public static string SealedPath(string directory, string name)
+        public static string SealedFileName(string name)
         {
-            PlainPath(directory, name);
+            if (!IsValidMediaName(name))
+                throw new InvalidDataException("本地附件名称无效。");
             using (SHA256 hash = SHA256.Create())
             {
                 byte[] id = hash.ComputeHash(Encoding.UTF8.GetBytes(name.ToLowerInvariant()));
-                return Path.Combine(directory, BitConverter.ToString(id).Replace("-", "").ToLowerInvariant() + ".memoenc");
+                return BitConverter.ToString(id).Replace("-", "").ToLowerInvariant() + ".memoenc";
             }
+        }
+
+        public static string SealedPath(string directory, string name)
+        {
+            return Path.Combine(directory, SealedFileName(name));
         }
 
         public void Write(string directory, string name, Stream source, bool protect)
@@ -53,22 +82,32 @@ namespace MemoV2
                 {
                     if (protect)
                     {
-                        using (Aes aes = Aes.Create())
-                        using (HMACSHA256 mac = new HMACSHA256(Derive("mac/" + name.ToLowerInvariant())))
+                        byte[] macKey = Derive("mac/" + name.ToLowerInvariant());
+                        byte[] encKey = Derive("encryption");
+                        try
                         {
-                            aes.Key = Derive("encryption");
-                            aes.GenerateIV();
-                            output.Write(new byte[32], 0, 32);
-                            output.Write(aes.IV, 0, aes.IV.Length);
-                            using (CryptoStream cipher = new CryptoStream(output, aes.CreateEncryptor(), CryptoStreamMode.Write, true))
+                            using (Aes aes = Aes.Create())
+                            using (HMACSHA256 mac = new HMACSHA256(macKey))
                             {
-                                source.CopyTo(cipher);
-                                cipher.FlushFinalBlock();
+                                aes.Key = encKey;
+                                aes.GenerateIV();
+                                output.Write(new byte[32], 0, 32);
+                                output.Write(aes.IV, 0, aes.IV.Length);
+                                using (CryptoStream cipher = new CryptoStream(output, aes.CreateEncryptor(), CryptoStreamMode.Write, true))
+                                {
+                                    source.CopyTo(cipher);
+                                    cipher.FlushFinalBlock();
+                                }
+                                output.Position = 32;
+                                byte[] tag = mac.ComputeHash(output);
+                                output.Position = 0;
+                                output.Write(tag, 0, tag.Length);
                             }
-                            output.Position = 32;
-                            byte[] tag = mac.ComputeHash(output);
-                            output.Position = 0;
-                            output.Write(tag, 0, tag.Length);
+                        }
+                        finally
+                        {
+                            Array.Clear(macKey, 0, macKey.Length);
+                            Array.Clear(encKey, 0, encKey.Length);
                         }
                     }
                     else source.CopyTo(output);
@@ -77,7 +116,7 @@ namespace MemoV2
                 if (File.Exists(destination)) File.Replace(temp, destination, null);
                 else File.Move(temp, destination);
             }
-            finally { if (File.Exists(temp)) File.Delete(temp); }
+            finally { if (File.Exists(temp)) try { File.Delete(temp); } catch { } }
         }
 
         // Verify before releasing any clear bytes. The file stays read-only from
@@ -86,9 +125,13 @@ namespace MemoV2
         {
             string path = SealedPath(directory, name);
             FileStream file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            byte[] macKey = null;
+            byte[] encKey = null;
             try
             {
-                using (HMACSHA256 mac = new HMACSHA256(Derive("mac/" + name.ToLowerInvariant())))
+                macKey = Derive("mac/" + name.ToLowerInvariant());
+                encKey = Derive("encryption");
+                using (HMACSHA256 mac = new HMACSHA256(macKey))
                 using (Aes aes = Aes.Create())
                 {
                     byte[] tag = new byte[32], iv = new byte[16];
@@ -99,11 +142,16 @@ namespace MemoV2
                     if (difference != 0) throw new CryptographicException("附件校验失败。");
                     file.Position = tag.Length;
                     if (file.Read(iv, 0, iv.Length) != iv.Length) throw new InvalidDataException("附件已损坏。");
-                    aes.Key = Derive("encryption");
+                    aes.Key = encKey;
                     return new CryptoStream(file, aes.CreateDecryptor(aes.Key, iv), CryptoStreamMode.Read);
                 }
             }
             catch { file.Dispose(); throw; }
+            finally
+            {
+                if (macKey != null) Array.Clear(macKey, 0, macKey.Length);
+                if (encKey != null) Array.Clear(encKey, 0, encKey.Length);
+            }
         }
 
         public void Prepare(string directory, string name)
@@ -142,6 +190,64 @@ namespace MemoV2
             string plain = PlainPath(directory, name);
             if (File.Exists(plain)) return File.Open(plain, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
             return OpenSealed(directory, name);
+        }
+
+        public byte[] ReadAllBytes(string directory, string name)
+        {
+            using (Stream s = Read(directory, name))
+            using (MemoryStream ms = new MemoryStream())
+            {
+                s.CopyTo(ms);
+                return ms.ToArray();
+            }
+        }
+
+        public Dictionary<string, object> CleanupOrphans(string directory, IEnumerable<string> referencedNames, TimeSpan gracePeriod)
+        {
+            HashSet<string> keepPlain = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            HashSet<string> keepSealed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (referencedNames != null)
+            {
+                foreach (string raw in referencedNames)
+                {
+                    if (!IsValidMediaName(raw)) continue;
+                    keepPlain.Add(raw);
+                    keepSealed.Add(SealedFileName(raw));
+                }
+            }
+
+            int deletedCount = 0;
+            long freedBytes = 0;
+            DateTime cutoffUtc = DateTime.UtcNow - gracePeriod;
+
+            if (Directory.Exists(directory))
+            {
+                foreach (string file in Directory.GetFiles(directory))
+                {
+                    string fn = Path.GetFileName(file);
+                    bool isPlain = IsValidMediaName(fn);
+                    bool isSealed = Regex.IsMatch(fn, @"\A[a-f0-9]{64}\.memoenc\z", RegexOptions.IgnoreCase);
+                    if (!isPlain && !isSealed) continue;
+                    if (isPlain && keepPlain.Contains(fn)) continue;
+                    if (isSealed && keepSealed.Contains(fn)) continue;
+
+                    try
+                    {
+                        FileInfo fi = new FileInfo(file);
+                        if (gracePeriod > TimeSpan.Zero && fi.LastWriteTimeUtc > cutoffUtc) continue;
+                        long len = fi.Length;
+                        File.Delete(file);
+                        deletedCount++;
+                        freedBytes += len;
+                    }
+                    catch { }
+                }
+            }
+
+            Dictionary<string, object> result = new Dictionary<string, object>();
+            result["deletedCount"] = deletedCount;
+            result["freedBytes"] = freedBytes;
+            return result;
         }
     }
 }

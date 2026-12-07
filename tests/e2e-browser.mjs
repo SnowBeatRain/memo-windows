@@ -1,0 +1,457 @@
+import { createServer } from 'node:http';
+import { readFileSync, existsSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { join, extname } from 'node:path';
+import assert from 'node:assert/strict';
+
+const repoRoot = process.cwd();
+const webDir = join(repoRoot, 'src', 'WebUI');
+
+function resolvePlaywrightPath() {
+  const candidates = [
+    process.env.PLAYWRIGHT_PATH,
+    'C:/Users/kele/AppData/Local/npm-cache/_npx/e41f203b7505f1fb/node_modules/playwright/index.mjs',
+  ].filter(Boolean);
+  for (const p of candidates) {
+    if (existsSync(p)) return p;
+  }
+  return null;
+}
+
+const pwPath = resolvePlaywrightPath();
+if (!pwPath) {
+  console.log('[e2e] Playwright not found locally; skipping browser E2E.');
+  process.exit(0);
+}
+
+const { chromium } = await import(pathToFileURL(pwPath).href);
+const chromePath = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const launchOpts = existsSync(chromePath) ? { headless: true, executablePath: chromePath } : { headless: true };
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+};
+
+const server = createServer((req, res) => {
+  const rel = (req.url || '/').split('?')[0].replace(/^\/+/, '') || 'index.html';
+  if (rel.includes('..')) { res.writeHead(404).end(); return; }
+  const full = join(webDir, rel);
+  if (!existsSync(full)) { res.writeHead(404).end(); return; }
+  res.writeHead(200, { 'Content-Type': MIME[extname(full)] || 'application/octet-stream' });
+  res.end(readFileSync(full));
+});
+await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+const browser = await chromium.launch(launchOpts);
+const pageErrors = [];
+
+try {
+  // 1. Core workflow E2E on index.html
+  {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await context.newPage();
+    page.on('pageerror', e => pageErrors.push('index: ' + e.message));
+
+    await page.goto(`${baseUrl}/index.html`);
+    await page.locator('#editor').waitFor();
+    await page.locator('#notelist .note-item').first().waitFor();
+
+    // Create a new note and type title + checklist + math expression
+    await page.click('#btn-compose');
+    await page.waitForTimeout(80);
+    await page.locator('#editor').click();
+    await page.keyboard.type('E2E 回归测试笔记 #自动化');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('价格 = 30');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('总计：价格 * 4 =');
+    await page.waitForTimeout(100);
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('[] 完成回归验证');
+    await page.keyboard.press('Space');
+
+    const editorHtml = await page.locator('#editor').innerHTML();
+    assert.match(editorHtml, /E2E 回归测试笔记/);
+    assert.match(editorHtml, /120/);
+    assert.match(editorHtml, /class="checklist"/);
+
+    // Undo / redo check
+    await page.click('#btn-undo');
+    await page.waitForTimeout(40);
+    assert.equal(await page.locator('#btn-redo').isDisabled(), false);
+    await page.click('#btn-redo');
+
+    // Global search check
+    await page.fill('#search', 'E2E 回归');
+    await page.waitForTimeout(200);
+    const hitCount = await page.locator('#notelist .note-item').count();
+    assert.equal(hitCount, 1);
+    await page.click('#search-clear');
+    await page.waitForTimeout(200);
+
+    // Gallery mode switch & back to list
+    await page.click('#view-seg button[data-view="gallery"]');
+    await page.locator('#notelist .gcard').first().waitFor();
+    await page.click('#view-seg button[data-view="list"]');
+    await page.locator('#notelist .note-item').first().waitFor();
+
+    // Find & replace inside editor (must skip non-editable cards and computed math spans)
+    await page.locator('#editor').click();
+    await page.keyboard.press('Control+f');
+    await page.fill('#find-input', '价格');
+    await page.waitForTimeout(60);
+    const findCount = await page.locator('#find-count').textContent();
+    assert.match(findCount || '', /1 \/ 2/);
+    // Searching for computed math value "120" inside .math-res must NOT match or allow replacing it
+    await page.fill('#find-input', '120');
+    await page.waitForTimeout(60);
+    assert.equal(await page.locator('#find-count').textContent(), '0 项');
+    await page.click('#find-done');
+
+    // Middle list item split preserves order (RichCore.splitOutList regression check)
+    await page.evaluate(() => {
+      const ed = document.querySelector('#editor');
+      ed.innerHTML = '<h1>列表测试</h1><ul class="bullet"><li>第一项</li><li>第二项</li><li>第三项</li></ul>';
+      const secondLi = ed.querySelectorAll('li')[1];
+      const r = document.createRange();
+      r.selectNodeContents(secondLi);
+      r.collapse(false);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(r);
+      Editor.toggleList('bullet');
+    });
+    const splitOrder = await page.evaluate(() =>
+      Array.from(document.querySelector('#editor').children).map(el => el.tagName + ':' + el.textContent.trim())
+    );
+    assert.deepEqual(splitOrder, ['H1:列表测试', 'UL:第一项', 'DIV:第二项', 'UL:第三项']);
+
+    // Re-enter our E2E note title so reload persistence check still matches
+    await page.evaluate(() => {
+      const ed = document.querySelector('#editor');
+      ed.innerHTML = '<h1>E2E 回归测试笔记 #自动化</h1><div>正文验证</div>';
+      ed.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    // Settings modal opens and switches categories
+    await page.click('#btn-settings');
+    await page.locator('.settings-sheet').waitFor();
+    await page.click('#settings-tab-quick');
+    await page.locator('#settings-panel-quick:not([hidden])').waitFor();
+    await page.click('#settings-tab-privacy');
+    await page.locator('#settings-panel-privacy:not([hidden])').waitFor();
+    await page.click('.settings-sheet .modal-btn.primary');
+
+    // Reload persistence verification
+    await page.waitForTimeout(1300);
+    await page.reload();
+    await page.locator('#notelist .note-item').first().waitFor();
+    const listText = await page.locator('#notelist').textContent();
+    assert.match(listText || '', /E2E 回归测试笔记/);
+
+    await context.close();
+  }
+
+  // 2. Desktop sticky page E2E (sticky.html with mock webview host)
+  {
+    const context = await browser.newContext({ viewport: { width: 380, height: 420 } });
+    const page = await context.newPage();
+    page.on('pageerror', e => pageErrors.push('sticky: ' + e.message));
+    await page.addInitScript(() => {
+      const listeners = [];
+      window.__sent = [];
+      window.__emitHost = (data) => listeners.forEach(fn => fn({ data }));
+      window.chrome = {
+        webview: {
+          addEventListener(type, fn) { if (type === 'message') listeners.push(fn); },
+          postMessage(msg) { window.__sent.push(msg); },
+        },
+      };
+    });
+    await page.goto(`${baseUrl}/sticky.html`);
+    await page.evaluate(() => {
+      window.__emitHost({
+        type: 'state',
+        pinned: false,
+        sealed: false,
+        autoSortChecklist: true,
+        note: { id: 'n1', title: '测试便签', html: '<h1>测试便签</h1><ul class="checklist"><li data-checked="false">买牛奶</li></ul>', color: 'butter', editable: true, ackSeq: 0 },
+        notes: [
+          { id: 'n1', title: '测试便签', preview: '买牛奶', color: 'butter', pinned: true, todoDone: 0, todoTotal: 1 },
+          { id: 'n2', title: '第二条便签', preview: '键盘切换验证', color: 'mint', pinned: true, todoDone: 0, todoTotal: 0 },
+        ],
+      });
+    });
+    await page.locator('#st-editor h1').waitFor();
+    await page.locator('#st-editor h1').click();
+    await page.keyboard.press('End');
+    await page.keyboard.type('X');
+    // Optimistic title updates immediately without waiting for host ack
+    const optTitle = await page.locator('#st-title').textContent();
+    assert.equal(optTitle, '测试便签X');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('补充一条');
+    await page.waitForTimeout(220);
+    const edits = await page.evaluate(() => window.__sent.filter(m => m.type === 'editHtml'));
+    assert.ok(edits.length >= 1);
+    assert.match(edits[edits.length - 1].html, /补充一条/);
+
+    // Verify color popover activates window for Escape support
+    await page.click('#st-color');
+    const activated = await page.evaluate(() => window.__sent.some(m => m.type === 'activate'));
+    assert.ok(activated);
+    await page.keyboard.press('Escape');
+
+    // Verify drawer keyboard navigation (ArrowDown x2 -> Enter selects n2)
+    await page.click('#st-switcher-btn');
+    await page.locator('#st-drawer:not([hidden])').waitFor();
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    const selected = await page.evaluate(() => window.__sent.filter(m => m.type === 'selectNote'));
+    assert.ok(selected.length >= 1 && selected[selected.length - 1].noteId === 'n2');
+
+    // Verify imageSaved host callback inserts saved media cleanly, and lightbox copy/save route through host hooks
+    await page.evaluate(() => {
+      window.__emitHost({ type: 'imageSaved', reqId: 'r1', url: 'https://media.memo/demo.png', fileName: 'demo.png' });
+    });
+    const insertedImg = await page.locator('#st-editor img[data-file="demo.png"]').count();
+    assert.equal(insertedImg, 1);
+    await page.locator('#st-editor img[data-file="demo.png"]').dblclick();
+    await page.locator('.mv-lightbox').waitFor();
+    await page.locator('.mv-bottom button:has-text("复制")').click();
+    await page.locator('.mv-bottom button:has-text("另存为")').click();
+    const stickyHostActions = await page.evaluate(() => window.__sent.map(m => m.type));
+    assert.ok(stickyHostActions.includes('copyImage'), 'sticky lightbox copy routes to host');
+    assert.ok(stickyHostActions.includes('saveMediaAs'), 'sticky lightbox saveAs routes to host');
+    await page.evaluate(() => window.__emitHost({ type: 'toast', message: '已复制图片到剪贴板' }));
+    assert.match((await page.locator('#toast').textContent()) || '', /已复制图片到剪贴板/);
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('.mv-lightbox').count(), 0);
+
+    await context.close();
+  }
+
+  // 3. Large dataset (1,200 notes) virtual list & search responsiveness check
+  {
+    const folders = [{ id: 'notes', name: '备忘录', parentId: null, system: true }];
+    for (let i = 0; i < 20; i++) folders.push({ id: `f-${i}`, name: `目录 ${i}`, parentId: i < 5 ? null : `f-${i % 5}` });
+    const now = Date.now();
+    const notes = Array.from({ length: 1200 }, (_, i) => ({
+      id: `note-${i}`,
+      folderId: i % 6 === 0 ? 'notes' : `f-${i % 20}`,
+      html: `<h1>笔记 ${i}</h1><div>第 ${i} 条正文内容 ${i === 777 ? '特殊命中词XYZ' : ''}</div>`,
+      plain: `笔记 ${i}\n第 ${i} 条正文内容 ${i === 777 ? '特殊命中词XYZ' : ''}`,
+      title: `笔记 ${i}`,
+      preview: `第 ${i} 条正文内容`,
+      created: now - i * 1000,
+      modified: now - i * 1000,
+      deletedAt: null, pinned: i < 3, locked: false, tags: i % 10 === 0 ? ['tag' + (i % 5)] : [],
+      attachments: [], hasAttachment: false, hasChecklist: false,
+    }));
+    const dataset = JSON.stringify({ version: 2, notes, folders, smartFolders: [{ id: 'sf1', name: '全部', rules: [] }], settings: { viewMode: 'list', groupByDate: false } });
+
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    await context.addInitScript(val => localStorage.setItem('memo_v2_store', val), dataset);
+    const page = await context.newPage();
+    page.on('pageerror', e => pageErrors.push('perf: ' + e.message));
+    await page.goto(`${baseUrl}/index.html`);
+    await page.locator('#notelist .note-item').first().waitFor();
+
+    const mountedRows = await page.locator('#notelist .note-item').count();
+    assert.ok(mountedRows > 0 && mountedRows < 60, `Expected virtualized row count, got ${mountedRows}`);
+
+    const t0 = Date.now();
+    await page.fill('#search', '特殊命中词XYZ');
+    await page.waitForTimeout(220);
+    const searchCount = await page.locator('#notelist .note-item').count();
+    assert.equal(searchCount, 1);
+    const elapsed = Date.now() - t0;
+    console.log(`[e2e] 1200-note virtualized rows=${mountedRows}, search elapsed=${elapsed}ms`);
+    await context.close();
+  }
+
+  // 4. WebView2 host bridge E2E (desktop settings, hotkey conflict notice, orphan cleanup, sticky sync)
+  {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await context.newPage();
+    page.on('pageerror', e => pageErrors.push('wv2: ' + e.message));
+    await page.addInitScript(() => {
+      const listeners = [];
+      window.__hostCalls = [];
+      let savedStore = null;
+      window.chrome = {
+        webview: {
+          addEventListener(type, fn) { if (type === 'message') listeners.push(fn); },
+          postMessage(raw) {
+            const msg = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            window.__hostCalls.push(msg);
+            let data = { ok: true };
+            if (msg.cmd === 'loadStore') {
+              data = { storeJson: savedStore, migratedNotes: [], dataPath: 'C:\\MockMemo', appVersion: '0.0.10' };
+            } else if (msg.cmd === 'saveStore') {
+              savedStore = msg.payload.json;
+              data = { ok: true };
+            } else if (msg.cmd === 'setTrayConfig') {
+              data = { ok: true, hotkeyActive: false };
+            } else if (msg.cmd === 'cleanupOrphanMedia') {
+              data = { ok: true, deletedCount: 2, freedBytes: 4096 };
+            } else if (msg.cmd === 'syncFolderMediaFiles') {
+              data = { ok: true };
+            } else if (msg.cmd === 'setDesktopNote') {
+              data = { ok: true, enabled: false };
+            } else if (msg.cmd === 'copyMediaImage') {
+              data = { copied: true };
+            }
+            const resp = JSON.stringify({ reqId: msg.reqId, ok: true, data });
+            queueMicrotask(() => listeners.forEach(fn => fn({ data: resp })));
+          },
+        },
+      };
+    });
+    await page.goto(`${baseUrl}/index.html`);
+    await page.locator('#editor').waitFor();
+
+    // Verify desktop sticky description & hotkey conflict notice in settings
+    await page.click('#btn-settings');
+    await page.locator('.settings-sheet').waitFor();
+    await page.click('#settings-tab-quick');
+    const quickText = await page.locator('#settings-panel-quick').textContent();
+    assert.match(quickText || '', /点击即可展开编辑/);
+    assert.match(quickText || '', /已被系统或其他应用占用/);
+
+    // Verify orphan media cleanup button calls host and shows toast
+    await page.click('#settings-tab-privacy');
+    await page.locator('#settings-panel-privacy button:has-text("清理未引用附件")').click();
+    await page.waitForTimeout(150);
+    const cleanupCalls = await page.evaluate(() => window.__hostCalls.filter(c => c.cmd === 'cleanupOrphanMedia'));
+    assert.equal(cleanupCalls.length, 1);
+    const toastText = await page.locator('#toast').textContent();
+    assert.match(toastText || '', /已清理 2 个孤儿附件/);
+
+    await page.click('.settings-sheet .modal-btn.primary');
+
+    // Verify WV2 native copyMediaImage from editor floating bar & Ctrl+C + lightbox Ctrl+C
+    await page.evaluate(() => {
+      const ed = document.querySelector('#editor');
+      ed.innerHTML = '<h1>复制测试</h1><div><img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==" data-file="20261208_000100_11223344.png" class="img-md"></div>';
+      ed.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await page.locator('#editor img').first().click();
+    await page.locator('.img-float-bar:not([hidden])').waitFor();
+    await page.locator('.img-float-bar button:has-text("复制")').click();
+    await page.waitForTimeout(100);
+    const copyCalls1 = await page.evaluate(() => window.__hostCalls.filter(c => c.cmd === 'copyMediaImage'));
+    assert.equal(copyCalls1.length, 1);
+    assert.equal(copyCalls1[0].payload.fileName, '20261208_000100_11223344.png');
+    assert.match((await page.locator('#toast').textContent()) || '', /已复制图片到剪贴板/);
+
+    // Clicking outside editor hides floating image bar
+    await page.click('#search');
+    await page.waitForTimeout(50);
+    const floatHidden = await page.locator('.img-float-bar').evaluate(el => el.hidden);
+    assert.equal(floatHidden, true);
+
+    await context.close();
+  }
+
+  // 5. Image Lightbox, Floating Toolbar, Attachment Quick Look (CSV/JSON), and Attachments Browser E2E
+  {
+    const png1 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==';
+    const png2 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGNg+M8ABYwMCgAf7gP9w4X43AAAAABJRU5ErkJggg==';
+    const csvDataUrl = 'data:text/csv;base64,' + Buffer.from('姓名,部门,进度\n张三,研发,90%\n李四,设计,100%', 'utf8').toString('base64');
+    const jsonDataUrl = 'data:application/json;base64,' + Buffer.from('{"app":"Memo","version":"0.0.10","ok":true}', 'utf8').toString('base64');
+    const html = [
+      '<h1>媒体查看体验测试</h1>',
+      `<div><img src="${png1}" data-file="shot1.png" class="img-md"></div>`,
+      `<div><img src="${png2}" data-file="sketch_1.png" data-sketch="true" class="img-lg"></div>`,
+      `<div class="att-card" contenteditable="false" data-file="report.csv" data-url="${csvDataUrl}" data-name="项目进度.csv" data-size="128" data-ext="csv" data-expanded="false"></div>`,
+      `<div class="att-card" contenteditable="false" data-file="cfg.json" data-url="${jsonDataUrl}" data-name="config.json" data-size="64" data-ext="json" data-expanded="false"></div>`,
+      '<div class="att-card" contenteditable="false" data-file="doc.docx" data-url="" data-name="方案说明.docx" data-size="2048" data-ext="docx" data-expanded="false"></div>',
+    ].join('');
+    const now = Date.now();
+    const dataset = JSON.stringify({
+      version: 2,
+      folders: [{ id: 'notes', name: '备忘录', parentId: null, system: true }],
+      notes: [{ id: 'n-media', folderId: 'notes', html, created: now, modified: now, deletedAt: null, pinned: false, locked: false }],
+      smartFolders: [],
+      settings: { viewMode: 'list' },
+    });
+
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    await context.addInitScript(val => localStorage.setItem('memo_v2_store', val), dataset);
+    const page = await context.newPage();
+    page.on('pageerror', e => pageErrors.push('media: ' + e.message));
+    await page.goto(`${baseUrl}/index.html`);
+    await page.locator('#editor img').first().waitFor();
+
+    // Click image -> floating action bar appears and size button toggles img-sm
+    await page.locator('#editor img').first().click();
+    await page.locator('.img-float-bar:not([hidden])').waitFor();
+    await page.locator('.img-float-bar button:has-text("小")').click();
+    const isSmall = await page.locator('#editor img').first().evaluate(el => el.classList.contains('img-sm'));
+    assert.equal(isSmall, true);
+
+    // Double-click image -> Lightbox opens, supports next image & zoom & backdrop click close
+    await page.locator('#editor img').first().dblclick();
+    await page.locator('.mv-lightbox').waitFor();
+    assert.match((await page.locator('.mv-meta').textContent()) || '', /1 \/ 2/);
+    await page.keyboard.press('ArrowRight');
+    assert.match((await page.locator('.mv-meta').textContent()) || '', /2 \/ 2/);
+    await page.keyboard.press('+');
+    assert.equal(await page.locator('.mv-zoom-pct').textContent(), '125%');
+    // Click dark stage backdrop even while zoomed closes lightbox
+    await page.locator('.mv-stage').click({ position: { x: 10, y: 100 } });
+    assert.equal(await page.locator('.mv-lightbox').count(), 0);
+
+    // Semantic attachment badges rendered properly
+    assert.equal(await page.locator('#editor .att-badge.is-excel').count(), 1);
+    assert.equal(await page.locator('#editor .att-badge.is-code').count(), 1);
+    assert.equal(await page.locator('#editor .att-badge.is-word').count(), 1);
+
+    // Click CSV attachment card -> Quick Look renders CSV table & toggles source code
+    await page.locator('#editor .att-card[data-ext="csv"] .att-card-head').click();
+    await page.locator('.ql-csv-table').waitFor();
+    const csvText = await page.locator('.ql-csv-table').textContent();
+    assert.match(csvText || '', /张三/);
+    await page.locator('.ql-text-bar button:has-text("切换源码")').click();
+    await page.locator('.ql-code').waitFor();
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('.ql-sheet').count(), 0);
+
+    // Click JSON attachment card -> Quick Look renders formatted JSON
+    await page.locator('#editor .att-card[data-ext="json"] .att-card-head').click();
+    await page.locator('.ql-code').waitFor();
+    assert.match((await page.locator('.ql-code').textContent()) || '', /"app": "Memo"/);
+    await page.keyboard.press('Escape');
+
+    // Attachments Browser: search clear button + Esc + clicking media card opens Lightbox directly
+    await page.locator('.sb-row:has-text("附件浏览")').click();
+    await page.locator('.att-mcard').first().waitFor();
+    assert.equal(await page.locator('.att-mcard.is-sketch').count(), 1);
+    await page.fill('#att-search', '手绘');
+    await page.waitForTimeout(160);
+    assert.equal(await page.locator('#att-search-clear').evaluate(el => el.hidden), false);
+    assert.equal(await page.locator('.att-mcard').count(), 1);
+    await page.locator('#att-search').press('Escape');
+    await page.waitForTimeout(60);
+    assert.equal(await page.locator('.att-mcard').count(), 2);
+    await page.locator('.att-mcard').first().click();
+    await page.locator('.mv-lightbox').waitFor();
+    await page.keyboard.press('Escape');
+
+    await context.close();
+  }
+
+  assert.equal(pageErrors.length, 0, `Unexpected page errors:\n${pageErrors.join('\n')}`);
+  console.log('[e2e] All browser E2E regression tests passed.');
+} finally {
+  await browser.close();
+  await new Promise(resolve => server.close(resolve));
+}

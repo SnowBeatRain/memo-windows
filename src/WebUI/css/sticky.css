@@ -168,20 +168,19 @@ html, body {
 .st-switcher-btn {
   flex: 0 1 auto;
   min-width: 0;
-  max-width: calc(100% - 170px);
   height: 28px;
   padding: 0 7px;
   border-radius: 7px;
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   text-align: left;
   cursor: pointer;
   transition: background .12s;
 }
 .st-drag-spacer {
-  flex: 1;
-  min-width: 24px;
+  flex: 1 0 12px;
+  min-width: 12px;
   height: 100%;
   cursor: grab;
 }
@@ -334,6 +333,10 @@ html, body {
 .st-unlock-btn { font-size: 12.5px; padding: 6px 14px; border-radius: 8px; }
 
 /* ---------------- Note Switcher Drawer ---------------- */
+@keyframes stDrawerIn {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
 .st-drawer {
   position: absolute;
   inset: 0;
@@ -341,7 +344,7 @@ html, body {
   display: flex;
   flex-direction: column;
   background: var(--st-drawer-bg);
-  backdrop-filter: blur(12px);
+  animation: stDrawerIn .13s ease-out;
 }
 .st-drawer-top {
   flex: 0 0 auto;
@@ -383,10 +386,16 @@ html, body {
   padding: 7px 8px;
   border-radius: 8px;
   cursor: pointer;
+  contain: layout style;
   transition: background .1s;
 }
 .st-drawer-item:hover { background: var(--st-hover); }
 .st-drawer-item.active { background: var(--st-active); }
+.st-drawer-item.kbd-focus {
+  background: var(--st-hover);
+  box-shadow: inset 0 0 0 1.5px var(--st-dot);
+}
+.st-drawer-item.active.kbd-focus { background: var(--st-active); }
 .st-di-dot {
   width: 8px;
   height: 8px;
@@ -450,16 +459,27 @@ html, body {
   min-width: 0;
 }
 .st-swatch {
+  position: relative;
   width: 22px;
   height: 22px;
   border-radius: 50%;
   border: 2px solid transparent;
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14);
   cursor: pointer;
   transition: transform .12s;
 }
 .st-swatch:hover { transform: scale(1.12); }
-.st-swatch.active { border-color: var(--text-1); transform: scale(1.12); }
+.st-swatch.active {
+  border-color: var(--text-1);
+  transform: scale(1.1);
+}
+.st-swatch.active::after {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.85);
+}
 
 /* ---------------- Footer Toolbar & Status ---------------- */
 .st-foot {
@@ -501,12 +521,18 @@ html, body {
   width: 18px;
   height: 18px;
   border-radius: 4px;
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 700;
   line-height: 1;
+  color: currentColor;
+  background: transparent;
+  border-bottom: 2.5px solid var(--hl-orange-fg);
+  transition: background .12s, color .12s;
+}
+.st-tools button:hover .st-fmt-hl,
+.st-tools button.active .st-fmt-hl {
   color: var(--hl-orange-fg);
   background: var(--hl-orange-bg);
-  border-bottom: 2px solid var(--hl-orange-fg);
 }
 
 .st-meta {
@@ -566,3 +592,8 @@ html, body {
 }
 .st-resize-br:hover { opacity: 1; color: var(--st-accent); }
 .st-resize-br svg { width: 10px; height: 10px; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; fill: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .st-drawer { animation: none; }
+  .st-switcher-btn, .st-chev, .st-btn, .st-drawer-item, .st-swatch, .st-tools button, .st-status { transition: none; }
+}

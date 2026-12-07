@@ -1,4 +1,4 @@
-/* 备忘录 v2 · 富文本编辑器（iOS 18/26/27 特性完整实现） */
+/* 备忘录 v2 · 富文本编辑器（基于 RichCore / EditorFind / EditorSketch） */
 'use strict';
 
 const Editor = (function () {
@@ -9,16 +9,20 @@ const Editor = (function () {
   let lastHighlightColor = 'orange';
   let activeTableCell = null;
   let selectedImg = null;
+  let imgFloatBar = null;
   let pendingMath = null; // { result, range }
   let linkTriggerInfo = null;
-  let findHits = [];
-  let findIdx = -1;
+  let finder = null;
   const pendingTransfers = new Set();
-  // Editor undo is session-local. Each entry contains serialized note content, never live DOM.
   const histories = new Map();
   let history = null;
   let inputGroup = null;
   let lastInput = null;
+  let lastChildCount = 0;
+  let pendingEmitTimer = 0;
+  let pendingEmitGroup = null;
+  let scrollRaf = 0;
+  let selRaf = 0;
 
   const HL_COLORS = [
     { id: 'purple', name: '紫色' },
@@ -27,6 +31,8 @@ const Editor = (function () {
     { id: 'mint',   name: '薄荷色' },
     { id: 'blue',   name: '蓝色' },
   ];
+
+  const ASSIGN_LINE_RE = /^\s*([\p{L}_][\p{L}\p{N}_]*)\s*=\s*([^=]+?)\s*$/u;
 
   function init() {
     el = $('#editor');
@@ -43,6 +49,7 @@ const Editor = (function () {
     el.addEventListener('keydown', onKeyDown);
     el.addEventListener('mousedown', onMouseDown);
     el.addEventListener('click', onClick);
+    el.addEventListener('dblclick', onDblClick);
     el.addEventListener('paste', trackTransfer);
     document.addEventListener('dragenter', handleFileDrag);
     document.addEventListener('dragover', handleFileDrag);
@@ -51,10 +58,29 @@ const Editor = (function () {
       if (!scrollEl.contains(e.relatedTarget)) scrollEl.classList.remove('file-drop-target');
     });
     document.addEventListener('dragend', () => scrollEl.classList.remove('file-drop-target'));
+    el.addEventListener('blur', flushPendingChange);
     el.addEventListener('contextmenu', onContextMenu);
 
     document.addEventListener('selectionchange', onSelectionChange);
-    scrollEl.addEventListener('scroll', () => { updateTableBarPos(); hideMathGhost(); });
+    scrollEl.addEventListener('scroll', () => {
+      hideMathGhost();
+      if ((!activeTableCell && !selectedImg) || scrollRaf) return;
+      scrollRaf = requestAnimationFrame(() => {
+        scrollRaf = 0;
+        if (activeTableCell) updateTableBarPos();
+        if (selectedImg) updateImgFloatBarPos();
+      });
+    }, { passive: true });
+    window.addEventListener('resize', () => {
+      if (selectedImg) updateImgFloatBarPos();
+    });
+    document.addEventListener('mousedown', (e) => {
+      if (!selectedImg) return;
+      if (el.contains(e.target)) return;
+      if (imgFloatBar && imgFloatBar.contains(e.target)) return;
+      if (e.target.closest && e.target.closest('.menu')) return;
+      clearSelectedImg();
+    }, true);
     $('#editor-tail').addEventListener('mousedown', (e) => {
       if (readOnly || !currentNote) return;
       e.preventDefault();
@@ -67,14 +93,25 @@ const Editor = (function () {
     });
 
     buildTableBar();
-    initFindBar();
+    finder = EditorFind.create({
+      getEl: () => el,
+      hasNote: () => !!currentNote,
+      isReadOnly: () => readOnly,
+      setSuppressInput: (v) => { suppressInput = v; },
+      expandAllSections: () => collapseAllSections(false),
+      emitChange: () => emitChange(),
+    });
+    finder.init();
   }
 
-  /* ---------------- 加载与序列化 ---------------- */
+  /* ---------------- 加载与非克隆序列化 ---------------- */
   function load(note, html, isReadOnly) {
-    clearFindHighlights();
+    flushPendingChange();
+    recalcMathDebounced.cancel();
+    if (finder) finder.clear();
     hideMathGhost();
     clearSelectedImg();
+    $$('audio, video', el).forEach(m => { try { m.pause(); } catch (e) { } });
     currentNote = note;
     readOnly = !!isReadOnly;
     el.contentEditable = readOnly ? 'false' : 'true';
@@ -102,24 +139,35 @@ const Editor = (function () {
     notifyHistory();
   }
 
+  function syncExternalHtml(note, html) {
+    if (!note || !currentNote || currentNote.id !== note.id || readOnly) return;
+    if (pendingEmitTimer) {
+      clearTimeout(pendingEmitTimer);
+      pendingEmitTimer = 0;
+      pendingEmitGroup = null;
+    }
+    const clean = (html && html.trim()) ? html : '<div><br></div>';
+    if (getCleanHtml() === clean) return;
+    const prevScroll = scrollEl.scrollTop;
+    suppressInput = true;
+    el.innerHTML = clean;
+    refreshStructure();
+    suppressInput = false;
+    scrollEl.scrollTop = prevScroll;
+    if (history && clean !== history.entries[history.index].html) {
+      history.entries.splice(history.index + 1);
+      history.entries.push({ html: clean, selection: null });
+      history.index++;
+      notifyHistory();
+    }
+  }
+
   function updatePaper(paper) {
     scrollEl.className = 'note-scroll' + (paper && paper !== 'none' ? ' bg-' + paper : '');
   }
 
-  // 剥离编辑器临时辅助节点（折叠按钮、查找高亮、图片选中态），输出干净 HTML
   function getCleanHtml() {
-    const clone = el.cloneNode(true);
-    $$('.sec-fold-gutter', clone).forEach(n => n.remove());
-    $$('.sec-hidden', clone).forEach(n => n.classList.remove('sec-hidden'));
-    $$('img.sel', clone).forEach(n => n.classList.remove('sel'));
-    $$('.att-card, .link-card', clone).forEach(c => { c.innerHTML = ''; });
-    $$('span.find-hit', clone).forEach(sp => {
-      const p = sp.parentNode;
-      while (sp.firstChild) p.insertBefore(sp.firstChild, sp);
-      p.removeChild(sp);
-      p.normalize();
-    });
-    return clone.innerHTML;
+    return RichCore.getCleanHtml(el);
   }
 
   function notifyHistory() {
@@ -140,41 +188,21 @@ const Editor = (function () {
     return !!history && (noteId == null || currentNote.id === noteId) && history.index < history.entries.length - 1;
   }
 
-  // A DOM range expires when a snapshot is restored. Store endpoints relative to the editor.
-  function selectionPoint(node, offset) {
-    const path = [];
-    while (node !== el) {
-      path.unshift(Array.prototype.indexOf.call(node.parentNode.childNodes, node));
-      node = node.parentNode;
-    }
-    return { path, offset };
-  }
-
-  function currentSelection() {
-    const sel = window.getSelection();
-    if (!sel.rangeCount || !el.contains(sel.anchorNode) || !el.contains(sel.focusNode)) return null;
-    return { anchor: selectionPoint(sel.anchorNode, sel.anchorOffset), focus: selectionPoint(sel.focusNode, sel.focusOffset) };
+  function sameSelection(a, b) {
+    if (!a || !b) return a === b;
+    const eqPt = (p, q) => p.offset === q.offset && p.path.length === q.path.length && p.path.every((v, i) => v === q.path[i]);
+    return eqPt(a.anchor, b.anchor) && eqPt(a.focus, b.focus);
   }
 
   function rememberSelection() {
-    const selection = history && currentSelection();
+    const selection = history && RichCore.currentSelection(el);
     if (selection) history.entries[history.index].selection = selection;
     return selection;
   }
 
-  function restorePoint(point) {
-    let node = el;
-    for (const index of point.path) {
-      if (index >= node.childNodes.length) break;
-      node = node.childNodes[index];
-    }
-    const limit = node.nodeType === Node.TEXT_NODE ? node.length : node.childNodes.length;
-    return [node, Math.min(point.offset, limit)];
-  }
-
   function applyHistory(index) {
     const entry = history.entries[index];
-    closeFindBar();
+    if (finder) finder.close();
     hideMathGhost();
     clearSelectedImg();
     activeTableCell = linkTriggerInfo = null;
@@ -185,16 +213,19 @@ const Editor = (function () {
     refreshStructure();
     el.focus();
     if (entry.selection) {
-      window.getSelection().setBaseAndExtent(...restorePoint(entry.selection.anchor), ...restorePoint(entry.selection.focus));
+      window.getSelection().setBaseAndExtent(
+        ...RichCore.restorePoint(el, entry.selection.anchor),
+        ...RichCore.restorePoint(el, entry.selection.focus)
+      );
     } else {
-      setCaretEnd(el.lastElementChild || el);
+      RichCore.setCaretEnd(el.lastElementChild || el);
     }
     if (window.App && App.onEditorChange) App.onEditorChange(currentNote, entry.html);
     notifyHistory();
   }
 
-  function undo() { if (canUndo()) applyHistory(history.index - 1); }
-  function redo() { if (canRedo()) applyHistory(history.index + 1); }
+  function undo() { flushPendingChange(); if (canUndo()) applyHistory(history.index - 1); }
+  function redo() { flushPendingChange(); if (canRedo()) applyHistory(history.index + 1); }
 
   function onBeforeInput(e) {
     if (e.inputType === 'historyUndo' || e.inputType === 'historyRedo') {
@@ -205,21 +236,51 @@ const Editor = (function () {
       return;
     }
     if (!history) return;
-    const selection = rememberSelection();
     const type = e.inputType;
-    const grouped = ['insertText', 'insertCompositionText', 'deleteContentBackward', 'deleteContentForward'].includes(type);
+    const grouped = type === 'insertText' || type === 'insertCompositionText' || type === 'deleteContentBackward' || type === 'deleteContentForward';
+    if (pendingEmitTimer && grouped && pendingEmitGroup && pendingEmitGroup.type === type) {
+      inputGroup = { type, merge: true };
+      return;
+    }
+    const selection = rememberSelection();
     inputGroup = grouped ? {
       type,
       merge: lastInput && lastInput.type === type && (type === 'insertCompositionText' ||
-        (Date.now() - lastInput.time < 900 && JSON.stringify(selection) === JSON.stringify(lastInput.selection))),
+        (Date.now() - lastInput.time < 900 && sameSelection(selection, lastInput.selection))),
     } : null;
   }
 
+  function flushPendingChange() {
+    if (!pendingEmitTimer) return;
+    clearTimeout(pendingEmitTimer);
+    pendingEmitTimer = 0;
+    const grp = pendingEmitGroup;
+    pendingEmitGroup = null;
+    emitChange(grp);
+  }
+
+  function scheduleEmitChange(group) {
+    if (suppressInput || readOnly || !currentNote) return;
+    if (!pendingEmitGroup) pendingEmitGroup = group || null;
+    clearTimeout(pendingEmitTimer);
+    pendingEmitTimer = setTimeout(() => {
+      pendingEmitTimer = 0;
+      const grp = pendingEmitGroup;
+      pendingEmitGroup = null;
+      emitChange(grp);
+    }, 120);
+  }
+
   function emitChange(group) {
+    if (pendingEmitTimer) {
+      clearTimeout(pendingEmitTimer);
+      pendingEmitTimer = 0;
+      pendingEmitGroup = null;
+    }
     if (suppressInput || readOnly || !currentNote) return;
     const html = getCleanHtml();
     if (history && html !== history.entries[history.index].html) {
-      const selection = currentSelection();
+      const selection = RichCore.currentSelection(el);
       const entry = { html, selection };
       history.entries.splice(history.index + 1);
       if (group && group.merge && history.index > 0) history.entries[history.index] = entry;
@@ -227,7 +288,6 @@ const Editor = (function () {
         history.entries.push(entry);
         history.index++;
       }
-      // Bound both the number of commands and the cost of retaining large notes.
       let size = 0;
       for (let i = history.index; i >= 0; i--) {
         size += history.entries[i].html.length;
@@ -249,44 +309,16 @@ const Editor = (function () {
     if (!last || last.tagName === 'TABLE' || last.tagName === 'HR' || last.classList.contains('sec-hidden')) {
       const d = h('div', null, h('br'));
       el.appendChild(d);
-      setCaret(d, 0);
+      RichCore.setCaret(d, 0);
     } else {
-      setCaretEnd(last);
+      RichCore.setCaretEnd(last);
     }
   }
 
-  function setCaret(node, offset) {
-    const sel = window.getSelection();
-    const r = document.createRange();
-    r.setStart(node, offset);
-    r.collapse(true);
-    sel.removeAllRanges();
-    sel.addRange(r);
-  }
+  function topBlockOf(node) { return RichCore.topBlockOf(el, node, false); }
+  function closestInEditor(node, selector) { return RichCore.closestInRoot(el, node, selector); }
 
-  function setCaretEnd(node) {
-    const sel = window.getSelection();
-    const r = document.createRange();
-    r.selectNodeContents(node);
-    r.collapse(false);
-    sel.removeAllRanges();
-    sel.addRange(r);
-  }
-
-  function topBlockOf(node) {
-    let cur = node && (node.nodeType === 3 ? node.parentNode : node);
-    while (cur && cur !== el && cur.parentNode !== el) cur = cur.parentNode;
-    return (cur && cur.parentNode === el) ? cur : null;
-  }
-
-  function closestInEditor(node, selector) {
-    const start = node && (node.nodeType === 3 ? node.parentElement : node);
-    if (!start) return null;
-    const m = start.closest(selector);
-    return (m && el.contains(m)) ? m : null;
-  }
-
-  /* ---------------- 章节折叠（iOS 18 Collapsible Sections） ---------------- */
+  /* ---------------- 章节折叠与卡片水合 ---------------- */
   function headingLevel(node) {
     if (!node || !node.tagName) return 0;
     const m = node.tagName.match(/^H([1-3])$/);
@@ -294,53 +326,76 @@ const Editor = (function () {
   }
 
   function refreshStructure() {
-    // 自动合并相邻的同类型列表（例如连续两行分别点击清单按钮）
-    Array.from(el.children).forEach(ch => {
-      if ((ch.tagName === 'UL' || ch.tagName === 'OL') && ch.previousElementSibling) {
-        const prev = ch.previousElementSibling;
-        if (prev.tagName === ch.tagName && prev.className === ch.className) {
-          while (ch.firstChild) prev.appendChild(ch.firstChild);
-          ch.remove();
-        }
-      }
-    });
-    // 清理可能被回车复制到正文的折叠按钮
+    RichCore.mergeAdjacentLists(el);
     $$('.sec-fold-gutter', el).forEach(g => {
       if (!headingLevel(g.parentElement)) g.remove();
     });
-    // 确保每个 H1/H2/H3 拥有折叠箭头
-    $$('h1, h2, h3', el).forEach(hd => {
-      if (hd.parentElement !== el) return;
-      let btn = hd.querySelector(':scope > .sec-fold-gutter');
-      const collapsed = hd.getAttribute('data-collapsed') === 'true';
+    for (const child of Array.from(el.children)) {
+      if (!headingLevel(child)) continue;
+      let btn = child.querySelector(':scope > .sec-fold-gutter');
+      const collapsed = child.getAttribute('data-collapsed') === 'true';
+      const wantedIcon = collapsed ? 'chevR' : 'chevD';
       if (!btn) {
         btn = h('span', { class: 'sec-fold-gutter', contenteditable: 'false', 'data-tip': collapsed ? '展开章节' : '折叠章节' });
-        hd.insertBefore(btn, hd.firstChild);
+        child.insertBefore(btn, child.firstChild);
       }
-      btn.innerHTML = icon(collapsed ? 'chevR' : 'chevD');
-      btn.setAttribute('data-tip', collapsed ? '展开章节' : '折叠章节');
-    });
+      if (btn.dataset.icon !== wantedIcon) {
+        btn.dataset.icon = wantedIcon;
+        btn.innerHTML = icon(wantedIcon);
+        btn.setAttribute('data-tip', collapsed ? '展开章节' : '折叠章节');
+      }
+    }
     hydrateRichCards();
     applyCollapsedVisibility();
+    lastChildCount = el.childElementCount;
+  }
+
+  function isSafePdfUrl(url) {
+    return /^(?:https:\/\/media\.memo\/|data:application\/pdf;base64,)/i.test(url || '');
   }
 
   function hydrateRichCards() {
+    $$('img', el).forEach(img => {
+      if (typeof MediaViewer !== 'undefined') MediaViewer.attachImageFallback(img);
+    });
     $$('.att-card', el).forEach(card => {
       if (card.firstElementChild) return;
       card.contentEditable = 'false';
       const fn = card.getAttribute('data-file') || '';
-      const url = card.getAttribute('data-url') || '';
+      const rawUrl = card.getAttribute('data-url') || '';
+      const url = rawUrl || (fn && Bridge.isWV2 ? 'https://media.memo/' + fn : '');
       const name = card.getAttribute('data-name') || fn || '附件';
       const size = Number(card.getAttribute('data-size')) || 0;
-      const ext = (card.getAttribute('data-ext') || name.split('.').pop() || 'file').toLowerCase();
-      const isPdf = ext === 'pdf';
+      const ext = (card.getAttribute('data-ext') || (name.includes('.') ? name.split('.').pop() : 'file')).toLowerCase();
+      const info = typeof MediaViewer !== 'undefined'
+        ? MediaViewer.classifyExt(ext)
+        : { category: ext === 'pdf' ? 'pdf' : 'file', label: ext === 'pdf' ? 'PDF 文稿' : (ext.toUpperCase() + ' 文件'), badgeClass: ext === 'pdf' ? 'is-pdf' : '', previewable: ext === 'pdf' };
+      const isPdf = info.category === 'pdf';
+      const isAudio = info.category === 'audio';
       const expanded = card.getAttribute('data-expanded') === 'true';
+      const canSafeUrl = typeof MediaViewer !== 'undefined' ? MediaViewer.isSafeMediaUrl(url) : isSafePdfUrl(url);
+      const openQuickLook = () => {
+        if (typeof MediaViewer !== 'undefined') {
+          MediaViewer.openAttachment({ url, fileName: fn, name, ext, size });
+        } else if (fn) {
+          Bridge.call('openMediaFile', { fileName: fn, name });
+        }
+      };
 
       const actions = h('div', { class: 'att-actions' });
-      if (isPdf && url) {
+      if (info.previewable && canSafeUrl && typeof MediaViewer !== 'undefined') {
         actions.appendChild(h('button', {
           class: 'pill-btn',
-          text: expanded ? '收起预览' : '内嵌预览',
+          text: '预览',
+          'data-tip': '应用内快速预览',
+          onclick: (e) => { e.stopPropagation(); openQuickLook(); },
+        }));
+      }
+      if ((isPdf && isSafePdfUrl(url)) || (isAudio && canSafeUrl)) {
+        actions.appendChild(h('button', {
+          class: 'pill-btn',
+          text: expanded ? '收起' : (isAudio ? '播放' : '内嵌'),
+          'data-tip': expanded ? '收起内嵌预览' : (isAudio ? '在卡片内播放音频' : '在正文中展开 PDF'),
           onclick: (e) => {
             e.stopPropagation();
             card.setAttribute('data-expanded', expanded ? 'false' : 'true');
@@ -351,13 +406,31 @@ const Editor = (function () {
         }));
       }
       actions.appendChild(h('button', {
-        class: 'pill-btn', text: '打开',
-        onclick: (e) => { e.stopPropagation(); if (fn) Bridge.call('openMediaFile', { fileName: fn }); else if (url) Bridge.call('openExternal', { url }); },
+        class: 'pill-btn', text: '打开', 'data-tip': '用系统默认程序打开',
+        onclick: (e) => {
+          e.stopPropagation();
+          if (typeof MediaViewer !== 'undefined') MediaViewer.openMediaFile(fn, name, url);
+          else if (fn) Bridge.call('openMediaFile', { fileName: fn, name }).catch(err => UI.toast('打开附件失败：' + err.message));
+          else if (url) Bridge.call('openExternal', { url });
+        },
       }));
+      if (fn || url) {
+        actions.appendChild(h('button', {
+          class: 'tb-btn small', html: icon('download'), 'data-tip': '另存为…',
+          onclick: (e) => {
+            e.stopPropagation();
+            if (typeof MediaViewer !== 'undefined') MediaViewer.saveMediaAs({ fileName: fn, name, url });
+          },
+        }));
+      }
       if (Bridge.isWV2 && fn) {
         actions.appendChild(h('button', {
           class: 'tb-btn small', html: icon('folder'), 'data-tip': '在文件夹中显示',
-          onclick: (e) => { e.stopPropagation(); Bridge.call('revealMediaFile', { fileName: fn }); },
+          onclick: (e) => {
+            e.stopPropagation();
+            if (typeof MediaViewer !== 'undefined') MediaViewer.revealMediaFile(fn, name);
+            else Bridge.call('revealMediaFile', { fileName: fn, name }).catch(err => UI.toast('定位附件失败：' + err.message));
+          },
         }));
       }
       if (!readOnly) {
@@ -367,18 +440,30 @@ const Editor = (function () {
         }));
       }
 
-      card.appendChild(h('div', { class: 'att-card-head' },
-        h('div', { class: 'att-badge' + (isPdf ? ' is-pdf' : ''), text: (ext || 'FILE').slice(0, 4) }),
+      const head = h('div', {
+        class: 'att-card-head',
+        onclick: (e) => {
+          if (e.target.closest('button')) return;
+          e.stopPropagation();
+          openQuickLook();
+        },
+      },
+        h('div', { class: 'att-badge ' + info.badgeClass, text: (ext || 'FILE').slice(0, 4) }),
         h('div', { class: 'att-info' },
           h('div', { class: 'att-name', text: name }),
-          h('div', { class: 'att-sub', text: (isPdf ? 'PDF 文稿' : (ext.toUpperCase() + ' 文件')) + (size ? ' · ' + fmtBytes(size) : '') })
+          h('div', { class: 'att-sub', text: info.label + (size ? ' · ' + fmtBytes(size) : '') })
         ),
         actions
-      ));
+      );
+      card.appendChild(head);
 
-      if (isPdf && expanded && url) {
+      if (isPdf && expanded && isSafePdfUrl(url)) {
         card.appendChild(h('div', { class: 'att-pdf-wrap' },
           h('iframe', { class: 'pdf-frame', src: url })
+        ));
+      } else if (isAudio && expanded && canSafeUrl) {
+        card.appendChild(h('div', { class: 'att-audio-wrap' },
+          h('audio', { controls: 'controls', preload: 'metadata', src: url })
         ));
       }
     });
@@ -450,11 +535,11 @@ const Editor = (function () {
   }
 
   function collapseAllSections(collapse) {
-    $$('h1, h2, h3', el).forEach(hd => {
-      if (hd.parentElement !== el) return;
+    for (const hd of Array.from(el.children)) {
+      if (!headingLevel(hd)) continue;
       if (collapse) hd.setAttribute('data-collapsed', 'true');
       else hd.removeAttribute('data-collapsed');
-    });
+    }
     refreshStructure();
     emitChange();
   }
@@ -463,24 +548,61 @@ const Editor = (function () {
   function onInput(e) {
     if (suppressInput || readOnly) return;
     if (e.inputType === 'historyUndo' || e.inputType === 'historyRedo') {
-      // Some editing clients send a non-cancelable history operation.
       if (history) applyHistory(Math.max(0, Math.min(history.entries.length - 1,
         history.index + (e.inputType === 'historyUndo' ? -1 : 1))));
       return;
     }
     if (!el.firstChild) {
       el.innerHTML = '<div><br></div>';
-      setCaret(el.firstChild, 0);
+      RichCore.setCaret(el.firstChild, 0);
     }
-    refreshStructure();
-    recalcExistingMath();
+    if (selectedImg && !el.contains(selectedImg)) clearSelectedImg();
+    const plainTyping = e.inputType === 'insertText' || e.inputType === 'deleteContentBackward' || e.inputType === 'insertCompositionText';
+    if (!plainTyping || el.childElementCount !== lastChildCount) {
+      refreshStructure();
+    }
+    recalcMathDebounced();
     checkMathAtCaret();
     checkNoteLinkTrigger();
-    emitChange(inputGroup && inputGroup.type === e.inputType ? inputGroup : null);
+    const grp = inputGroup && inputGroup.type === e.inputType ? inputGroup : null;
     inputGroup = null;
+    if (plainTyping) scheduleEmitChange(grp);
+    else emitChange(grp);
   }
 
+  const richHooks = {
+    refresh: () => refreshStructure(),
+    emit: () => emitChange(),
+    wrapBareText: false,
+  };
+
   function onKeyDown(e) {
+    if (selectedImg) {
+      if (e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        openImageLightbox(selectedImg);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'c') {
+        const sel = window.getSelection();
+        if (!sel || sel.isCollapsed) {
+          e.preventDefault();
+          if (typeof MediaViewer !== 'undefined') MediaViewer.copyImageToClipboard(selectedImg);
+          return;
+        }
+      }
+      if (!readOnly && (e.key === 'Delete' || e.key === 'Backspace') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const sel = window.getSelection();
+        if (!sel || sel.isCollapsed) {
+          e.preventDefault();
+          const img = selectedImg;
+          clearSelectedImg();
+          img.remove();
+          emitChange();
+          return;
+        }
+      }
+    }
     if (readOnly) return;
     if (e.isComposing) return;
     if ((e.ctrlKey || e.metaKey) && !e.altKey) {
@@ -493,14 +615,12 @@ const Editor = (function () {
       }
     }
 
-    // 数学建议确认
     if (pendingMath && !mathGhost.hidden && (e.key === 'Tab' || e.key === 'Enter')) {
       e.preventDefault();
       acceptMathSuggestion();
       return;
     }
 
-    // 编辑器格式快捷键（对标 Mac / iOS 备忘录）
     const mod = e.ctrlKey || e.metaKey;
     if (mod && e.shiftKey) {
       const k = e.key.toUpperCase();
@@ -513,7 +633,7 @@ const Editor = (function () {
       if (k === '7' || e.code === 'Digit7') { e.preventDefault(); toggleList('bullet'); return; }
       if (k === '8' || e.code === 'Digit8') { e.preventDefault(); toggleList('dash'); return; }
       if (k === '9' || e.code === 'Digit9') { e.preventDefault(); toggleList('ol'); return; }
-      if (k === 'S') { e.preventDefault(); toggleInline('strikeThrough'); return; }
+      if (k === 'S' || k === 'X') { e.preventDefault(); toggleInline('strikeThrough'); return; }
       if (k === 'E') { e.preventDefault(); toggleHighlight(lastHighlightColor); return; }
     }
     if (mod && !e.shiftKey && !e.altKey) {
@@ -526,53 +646,41 @@ const Editor = (function () {
       e.preventDefault(); insertTable(2, 2); return;
     }
 
-    // 图片选中时按 Delete / Backspace 删除图片
     if (selectedImg && (e.key === 'Backspace' || e.key === 'Delete')) {
       e.preventDefault();
       const next = selectedImg.nextSibling || selectedImg.parentElement;
       selectedImg.remove();
       clearSelectedImg();
-      if (next && el.contains(next)) setCaret(next, 0);
+      if (next && el.contains(next)) RichCore.setCaret(next, 0);
       emitChange();
       return;
     }
 
-    // Tab 处理（表格跳转 / 列表缩进 / 制表符）
     if (e.key === 'Tab') {
       const sel = window.getSelection();
       const td = sel.anchorNode && closestInEditor(sel.anchorNode, 'td,th');
-      if (td) {
-        e.preventDefault();
-        moveTableCell(td, e.shiftKey ? -1 : 1);
-        return;
-      }
+      if (td) { e.preventDefault(); moveTableCell(td, e.shiftKey ? -1 : 1); return; }
       const li = sel.anchorNode && closestInEditor(sel.anchorNode, 'li');
-      if (li) {
-        e.preventDefault();
-        indent(e.shiftKey);
-        return;
-      }
+      if (li) { e.preventDefault(); indent(e.shiftKey); return; }
       e.preventDefault();
       document.execCommand('insertText', false, '    ');
       return;
     }
 
-    // Space：触发行首 Markdown 快捷语法 & 自动链接识别
     if (e.key === ' ') {
-      if (tryAutoMarkdownPrefix()) { e.preventDefault(); return; }
-      tryAutoUrlBeforeCaret();
+      if (RichCore.tryAutoMarkdownPrefix(el, richHooks)) { e.preventDefault(); return; }
+      RichCore.tryAutoUrlBeforeCaret(el);
     }
 
-    // Enter：标题后自动恢复正文、清单新建项、分隔线快捷语法
     if (e.key === 'Enter' && !e.shiftKey) {
-      tryAutoUrlBeforeCaret();
-      if (tryAutoHrOrFence()) { e.preventDefault(); return; }
+      RichCore.tryAutoUrlBeforeCaret(el);
+      if (RichCore.tryAutoHrOrFence(el, richHooks)) { e.preventDefault(); return; }
       const sel = window.getSelection();
       if (sel.rangeCount && sel.isCollapsed) {
         const li = closestInEditor(sel.anchorNode, 'ul.checklist > li');
         if (li) {
           e.preventDefault();
-          handleChecklistEnter(li, sel.getRangeAt(0));
+          RichCore.handleChecklistEnter(li, sel.getRangeAt(0), richHooks);
           return;
         }
         const hd = closestInEditor(sel.anchorNode, 'h1, h2, h3');
@@ -587,7 +695,7 @@ const Editor = (function () {
             const div = h('div', null, h('br'));
             hd.after(div);
             refreshStructure();
-            setCaret(div, 0);
+            RichCore.setCaret(div, 0);
             emitChange();
             return;
           }
@@ -595,7 +703,6 @@ const Editor = (function () {
       }
     }
 
-    // Backspace：在特殊块行首退回普通正文
     if (e.key === 'Backspace') {
       const sel = window.getSelection();
       if (sel.rangeCount && sel.isCollapsed) {
@@ -607,7 +714,7 @@ const Editor = (function () {
           pre.setEnd(r.startContainer, r.startOffset);
           if (pre.toString().replace(/\u200b/g, '') === '') {
             e.preventDefault();
-            convertBlockTag(blk, 'div');
+            RichCore.convertBlockTag(el, blk, 'div', richHooks);
             return;
           }
         }
@@ -615,181 +722,89 @@ const Editor = (function () {
     }
   }
 
-  function handleChecklistEnter(li, range) {
-    const txt = li.textContent.replace(/\u200b/g, '').trim();
-    const ul = li.parentElement;
-    if (!txt && !li.querySelector('img')) {
-      // 空清单项按回车 -> 退出清单变为普通段落
-      const div = h('div', null, h('br'));
-      if (li.nextElementSibling) {
-        const restUl = h('ul', { class: 'checklist' });
-        while (li.nextElementSibling) restUl.appendChild(li.nextElementSibling);
-        ul.after(div, restUl);
-      } else {
-        ul.after(div);
+  /* ---------------- 数学备忘录（单遍 O(L) 增量变量求值，无全 DOM 克隆） ---------------- */
+  function blockTextWithoutMathRes(node) {
+    let out = '';
+    (function walk(n) {
+      for (let c = n.firstChild; c; c = c.nextSibling) {
+        if (c.nodeType === 3) { out += c.nodeValue; continue; }
+        if (c.nodeType !== 1) continue;
+        if (c.classList.contains('sec-fold-gutter') || c.classList.contains('math-res')) continue;
+        if (c.tagName === 'BR') { out += '\n'; continue; }
+        walk(c);
       }
-      li.remove();
-      if (!ul.children.length) ul.remove();
-      setCaret(div, 0);
-      emitChange();
-      return;
-    }
-    const tail = range.cloneRange();
-    tail.selectNodeContents(li);
-    tail.setStart(range.endContainer, range.endOffset);
-    const frag = tail.extractContents();
-    if (!li.textContent.trim() && !li.querySelector('br,img')) li.appendChild(h('br'));
-    const newLi = h('li', { 'data-checked': 'false' });
-    if (frag.textContent || frag.querySelector('img,br')) newLi.appendChild(frag);
-    else newLi.appendChild(h('br'));
-    li.after(newLi);
-    setCaret(newLi, 0);
-    emitChange();
+    })(node);
+    return out.replace(/\u00a0/g, ' ').replace(/\u200b/g, '');
   }
 
-  function tryAutoMarkdownPrefix() {
-    const sel = window.getSelection();
-    if (!sel.rangeCount || !sel.isCollapsed) return false;
-    const r = sel.getRangeAt(0);
-    const blk = topBlockOf(r.startContainer);
-    if (!blk || blk.tagName === 'UL' || blk.tagName === 'OL' || blk.tagName === 'TABLE') return false;
-    const pre = r.cloneRange();
-    pre.selectNodeContents(blk);
-    pre.setEnd(r.startContainer, r.startOffset);
-    const prefix = pre.toString().replace(/\u00a0/g, ' ').replace(/\u200b/g, '');
-    const map = {
-      '#': () => convertBlockAfterClearingPrefix(blk, pre, 'h1'),
-      '##': () => convertBlockAfterClearingPrefix(blk, pre, 'h2'),
-      '###': () => convertBlockAfterClearingPrefix(blk, pre, 'h3'),
-      '>': () => convertBlockAfterClearingPrefix(blk, pre, 'blockquote'),
-      '-': () => convertListAfterClearingPrefix(blk, pre, 'dash'),
-      '*': () => convertListAfterClearingPrefix(blk, pre, 'bullet'),
-      '+': () => convertListAfterClearingPrefix(blk, pre, 'bullet'),
-      '1.': () => convertListAfterClearingPrefix(blk, pre, 'ol'),
-      '[]': () => convertListAfterClearingPrefix(blk, pre, 'checklist', false),
-      '[ ]': () => convertListAfterClearingPrefix(blk, pre, 'checklist', false),
-      '[x]': () => convertListAfterClearingPrefix(blk, pre, 'checklist', true),
-      '[X]': () => convertListAfterClearingPrefix(blk, pre, 'checklist', true),
-    };
-    if (map[prefix]) { map[prefix](); return true; }
-    return false;
-  }
-
-  function convertBlockAfterClearingPrefix(blk, preRange, style) {
-    preRange.deleteContents();
-    if (!blk.textContent && !blk.querySelector('br')) blk.appendChild(h('br'));
-    convertBlockTag(blk, style);
-  }
-
-  function convertListAfterClearingPrefix(blk, preRange, listKind, checked) {
-    preRange.deleteContents();
-    const ul = listKind === 'ol' ? h('ol') : h('ul', { class: listKind });
-    const li = h('li', listKind === 'checklist' ? { 'data-checked': checked ? 'true' : 'false' } : null);
-    $$('.sec-fold-gutter', blk).forEach(g => g.remove());
-    while (blk.firstChild) li.appendChild(blk.firstChild);
-    if (!li.textContent && !li.querySelector('br')) li.appendChild(h('br'));
-    ul.appendChild(li);
-    blk.replaceWith(ul);
-    setCaret(li, 0);
-    refreshStructure();
-    emitChange();
-  }
-
-  function tryAutoHrOrFence() {
-    const sel = window.getSelection();
-    if (!sel.rangeCount || !sel.isCollapsed) return false;
-    const blk = topBlockOf(sel.anchorNode);
-    if (!blk || blk.tagName !== 'DIV' || blk.classList.contains('mono')) return false;
-    const txt = blk.textContent.trim();
-    if (txt === '---' || txt === '***') {
-      const hr = h('hr');
-      const next = h('div', null, h('br'));
-      blk.replaceWith(hr, next);
-      setCaret(next, 0);
-      emitChange();
-      return true;
-    }
-    if (txt === '```') {
-      blk.className = 'mono';
-      blk.innerHTML = '<br>';
-      setCaret(blk, 0);
-      emitChange();
-      return true;
-    }
-    return false;
-  }
-
-  function tryAutoUrlBeforeCaret() {
-    const sel = window.getSelection();
-    if (!sel.rangeCount || !sel.isCollapsed) return;
-    const node = sel.anchorNode;
-    if (!node || node.nodeType !== 3 || closestInEditor(node, 'a')) return;
-    const off = sel.anchorOffset;
-    const before = node.nodeValue.slice(0, off);
-    const m = before.match(/(https?:\/\/[^\s<>()]+)$/i);
+  function updateVarsFromLine(line, vars) {
+    const m = line.match(ASSIGN_LINE_RE);
     if (!m) return;
-    const url = m[1];
-    const start = off - url.length;
-    const r = document.createRange();
-    r.setStart(node, start);
-    r.setEnd(node, off);
-    r.deleteContents();
-    const a = h('a', { href: url, text: url });
-    r.insertNode(a);
-    setCaretAfter(a);
+    try {
+      const r = MathEval.evaluate(m[2], vars);
+      vars[m[1]] = r.value;
+    } catch (e) { }
   }
 
-  function setCaretAfter(node) {
-    const r = document.createRange();
-    r.setStartAfter(node);
-    r.collapse(true);
-    const sel = window.getSelection();
-    sel.removeAllRanges();
-    sel.addRange(r);
+  function evalLineWithVars(line, vars) {
+    const m = line.match(/^(.*?)=\s*$/);
+    if (!m) return null;
+    let exprStr = m[1];
+    const cut = Math.max(exprStr.lastIndexOf(':'), exprStr.lastIndexOf('：'));
+    if (cut >= 0) exprStr = exprStr.slice(cut + 1);
+    if (!exprStr.trim()) return null;
+    try {
+      const r = MathEval.evaluate(exprStr, vars);
+      if (!r.hasOp) return null;
+      return MathEval.format(r.value);
+    } catch (e) { return null; }
   }
 
-  /* ---------------- 数学备忘录（iOS 18 Math Notes） ---------------- */
-  function getEditorLinesBefore(targetBlock) {
-    const lines = [];
+  function collectVarsBeforeBlock(targetBlock) {
+    const vars = {};
     for (const child of el.children) {
       if (child === targetBlock) break;
-      const clone = child.cloneNode(true);
-      $$('.sec-fold-gutter, .math-res', clone).forEach(x => x.remove());
-      htmlToText(clone.innerHTML).split('\n').forEach(l => { if (l.trim()) lines.push(l.trim()); });
+      const lines = blockTextWithoutMathRes(child).split('\n');
+      for (const l of lines) {
+        const trimmed = l.trim();
+        if (trimmed) updateVarsFromLine(trimmed, vars);
+      }
     }
-    return lines;
+    return vars;
   }
 
   function recalcExistingMath() {
-    const mathSpans = $$('span.math-res', el);
-    if (!mathSpans.length) return;
-    const prevLines = [];
+    if (!el || !el.querySelector('span.math-res')) return;
+    const vars = {};
+    let changed = false;
     for (const child of el.children) {
       const sp = child.querySelector && child.querySelector('span.math-res');
       if (sp) {
-        const clone = child.cloneNode(true);
-        $$('.sec-fold-gutter', clone).forEach(x => x.remove());
-        const spClone = clone.querySelector('span.math-res');
-        if (spClone) {
-          // 取 math-res 之前的表达式重新求值
-          let exprPart = '';
-          (function walk(n) {
-            for (let c = n.firstChild; c; c = c.nextSibling) {
-              if (c === spClone) return true;
-              if (c.nodeType === 3) exprPart += c.nodeValue;
-              else if (c.nodeType === 1 && walk(c)) return true;
-            }
-            return false;
-          })(clone);
-          const res = MathEval.lineResult(exprPart.trim(), prevLines);
-          if (res != null && sp.textContent !== res) sp.textContent = res;
+        let exprPart = '';
+        (function walk(n) {
+          for (let c = n.firstChild; c; c = c.nextSibling) {
+            if (c === sp) return true;
+            if (c.nodeType === 3) exprPart += c.nodeValue;
+            else if (c.nodeType === 1 && !c.classList.contains('sec-fold-gutter') && walk(c)) return true;
+          }
+          return false;
+        })(child);
+        const res = evalLineWithVars(exprPart.replace(/\u00a0/g, ' ').replace(/\u200b/g, '').trim(), vars);
+        if (res != null && sp.textContent.trim() !== res) {
+          sp.textContent = ' ' + res;
+          changed = true;
         }
       }
-      const c2 = child.cloneNode(true);
-      $$('.sec-fold-gutter', c2).forEach(x => x.remove());
-      htmlToText(c2.innerHTML).split('\n').forEach(l => { if (l.trim()) prevLines.push(l.trim()); });
+      const lines = blockTextWithoutMathRes(child).split('\n');
+      for (const l of lines) {
+        const trimmed = l.trim();
+        if (trimmed) updateVarsFromLine(trimmed, vars);
+      }
     }
+    if (changed) emitChange();
   }
+
+  const recalcMathDebounced = debounce(recalcExistingMath, 140);
 
   function checkMathAtCaret() {
     hideMathGhost();
@@ -798,6 +813,13 @@ const Editor = (function () {
     const sel = window.getSelection();
     if (!sel.rangeCount || !sel.isCollapsed) return;
     const r = sel.getRangeAt(0);
+    // O(1) fast-path prune: skip Range cloning & string scans when caret does not follow '='.
+    if (r.startContainer.nodeType === 3 && r.startOffset > 0) {
+      const nv = r.startContainer.nodeValue;
+      let i = r.startOffset - 1;
+      while (i >= 0 && (nv[i] === ' ' || nv[i] === '\u00a0' || nv[i] === '\u200b')) i--;
+      if (i >= 0 && nv[i] !== '=') return;
+    }
     const blk = topBlockOf(r.startContainer);
     if (!blk || blk.classList.contains('mono') || blk.querySelector('span.math-res')) return;
 
@@ -807,14 +829,13 @@ const Editor = (function () {
     const lineText = pre.toString().replace(/\u200b/g, '').replace(/\u00a0/g, ' ');
     if (!/=\s*$/.test(lineText)) return;
 
-    // 确认光标后没有多余文字
     const post = r.cloneRange();
     post.selectNodeContents(blk);
     post.setStart(r.endContainer, r.endOffset);
     if (post.toString().trim() !== '') return;
 
-    const prevLines = getEditorLinesBefore(blk);
-    const res = MathEval.lineResult(lineText, prevLines);
+    const vars = collectVarsBeforeBlock(blk);
+    const res = evalLineWithVars(lineText, vars);
     if (res == null) return;
 
     pendingMath = { result: res, range: r.cloneRange() };
@@ -841,7 +862,7 @@ const Editor = (function () {
     const space = document.createTextNode('\u00a0');
     range.insertNode(space);
     range.insertNode(sp);
-    setCaretAfter(space);
+    RichCore.setCaretAfter(space);
     emitChange();
   }
 
@@ -850,12 +871,16 @@ const Editor = (function () {
     if (mathGhost) mathGhost.hidden = true;
   }
 
-  /* ---------------- >> 备忘录与章节快速链接（iOS 17 & iOS 27） ---------------- */
+  /* ---------------- >> 备忘录与章节快速链接 ---------------- */
   function checkNoteLinkTrigger() {
     const sel = window.getSelection();
     if (!sel.rangeCount || !sel.isCollapsed) return;
     const node = sel.anchorNode;
     if (!node || node.nodeType !== 3 || closestInEditor(node, 'a')) {
+      if (linkTriggerInfo) { UI.closeMenus(); linkTriggerInfo = null; }
+      return;
+    }
+    if (node.nodeValue.indexOf('>>') < 0) {
       if (linkTriggerInfo) { UI.closeMenus(); linkTriggerInfo = null; }
       return;
     }
@@ -870,7 +895,6 @@ const Editor = (function () {
     linkTriggerInfo = { node, startOffset, endOffset: sel.anchorOffset };
 
     const items = [];
-    // 本篇章节链接（iOS 27）
     const headings = getHeadingsInCurrentNote();
     const matchedHeads = headings.filter(hd => !query || hd.text.toLowerCase().includes(query)).slice(0, 5);
     if (matchedHeads.length) {
@@ -883,7 +907,6 @@ const Editor = (function () {
         });
       });
     }
-    // 其他备忘录链接（iOS 17）
     const notes = Store.data.notes
       .filter(n => !n.deletedAt && (!currentNote || n.id !== currentNote.id) && (!query || n.title.toLowerCase().includes(query)))
       .sort((a, b) => b.modified - a.modified)
@@ -918,26 +941,24 @@ const Editor = (function () {
     const space = document.createTextNode(' ');
     r.insertNode(space);
     r.insertNode(linkEl);
-    setCaretAfter(space);
+    RichCore.setCaretAfter(space);
     emitChange();
   }
 
   function getHeadingsInCurrentNote() {
     const out = [];
-    $$('h1, h2, h3', el).forEach(hd => {
-      if (hd.parentElement !== el) return;
-      const clone = hd.cloneNode(true);
-      $$('.sec-fold-gutter', clone).forEach(g => g.remove());
-      const txt = clone.textContent.trim();
-      if (txt) out.push({ el: hd, text: txt, level: headingLevel(hd) });
-    });
+    for (const hd of Array.from(el.children)) {
+      const lv = headingLevel(hd);
+      if (!lv) continue;
+      const txt = domToText(hd).trim();
+      if (txt) out.push({ el: hd, text: txt, level: lv });
+    }
     return out;
   }
 
   function scrollToSection(secText) {
     const hd = getHeadingsInCurrentNote().find(x => x.text === secText);
     if (!hd) { UI.toast('未找到章节“' + secText + '”'); return; }
-    // 如果祖先章节被折叠，先展开
     let prev = hd.el.previousElementSibling;
     while (prev) {
       if (headingLevel(prev) > 0 && prev.getAttribute('data-collapsed') === 'true') {
@@ -950,9 +971,8 @@ const Editor = (function () {
     hd.el.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
-  /* ---------------- 点击交互（清单勾选、章节折叠、链接跳转、图片选中） ---------------- */
+  /* ---------------- 点击交互 ---------------- */
   function onMouseDown(e) {
-    // 折叠箭头点击
     const foldBtn = e.target.closest('.sec-fold-gutter');
     if (foldBtn && el.contains(foldBtn)) {
       e.preventDefault();
@@ -960,21 +980,18 @@ const Editor = (function () {
       toggleHeadingCollapse(foldBtn.parentElement);
       return;
     }
-    // 清单圆形复选框点击（li 左侧 26px 勾选区）
     const chkLi = !readOnly && closestInEditor(e.target, 'ul.checklist > li');
     if (chkLi) {
       const rect = chkLi.getBoundingClientRect();
       if (e.clientX - rect.left <= 26) {
         e.preventDefault();
-        toggleChecklistItem(chkLi);
+        RichCore.toggleChecklistItem(chkLi, !!(Store.settings && Store.settings.autoSortChecklist));
+        emitChange();
         return;
       }
     }
-    if (e.target.tagName === 'IMG' && el.contains(e.target)) {
-      selectImg(e.target);
-    } else {
-      clearSelectedImg();
-    }
+    if (e.target.tagName === 'IMG' && el.contains(e.target)) selectImg(e.target);
+    else clearSelectedImg();
   }
 
   function onClick(e) {
@@ -990,32 +1007,133 @@ const Editor = (function () {
     }
   }
 
+  function onDblClick(e) {
+    if (e.target && e.target.tagName === 'IMG' && el.contains(e.target)) {
+      e.preventDefault();
+      openImageLightbox(e.target);
+    }
+  }
+
+  function openImageLightbox(targetImg) {
+    if (typeof MediaViewer === 'undefined' || !targetImg) return;
+    if (imgFloatBar) imgFloatBar.hidden = true;
+    const imgs = $$('img', el);
+    const items = imgs.map(img => {
+      const fn = img.getAttribute('data-file') || '';
+      const isSketch = img.hasAttribute('data-sketch') || fn.startsWith('sketch_');
+      return {
+        url: img.getAttribute('src') || img.src,
+        fileName: fn,
+        name: img.getAttribute('alt') || (isSketch ? '手绘涂鸦' : fn) || '图片',
+        isSketch,
+        imgEl: img,
+      };
+    });
+    const idx = Math.max(0, imgs.indexOf(targetImg));
+    MediaViewer.openImage(items, idx, {
+      onEditSketch: !readOnly ? (it) => { if (it && it.imgEl) openSketchModal(it.imgEl); } : null,
+    });
+  }
+
+  function ensureImgFloatBar() {
+    if (imgFloatBar) return imgFloatBar;
+    imgFloatBar = h('div', { class: 'img-float-bar', hidden: true });
+    imgFloatBar.addEventListener('mousedown', e => e.preventDefault());
+    document.body.appendChild(imgFloatBar);
+    return imgFloatBar;
+  }
+
+  function updateImgFloatBarPos() {
+    if (!imgFloatBar || !selectedImg || !el.contains(selectedImg)) {
+      if (imgFloatBar) imgFloatBar.hidden = true;
+      return;
+    }
+    const r = selectedImg.getBoundingClientRect();
+    const sr = scrollEl.getBoundingClientRect();
+    if (r.width === 0 || r.bottom < sr.top + 8 || r.top > sr.bottom - 8) {
+      imgFloatBar.hidden = true;
+      return;
+    }
+    imgFloatBar.hidden = false;
+    const bw = imgFloatBar.offsetWidth || 220;
+    const bh = imgFloatBar.offsetHeight || 32;
+    const insideTop = r.height >= bh + 20;
+    const top = insideTop
+      ? Math.max(sr.top + 6, Math.min(r.bottom - bh - 6, r.top + 8))
+      : ((r.top - bh - 6 >= sr.top + 4) ? (r.top - bh - 6) : Math.max(sr.top + 6, r.top + 8));
+    const left = Math.max(sr.left + 8, Math.min(r.right - bw - (insideTop ? 8 : 0), window.innerWidth - bw - 10));
+    imgFloatBar.style.top = Math.round(top) + 'px';
+    imgFloatBar.style.left = Math.round(left) + 'px';
+  }
+
+  function renderImgFloatBar(img) {
+    const bar = ensureImgFloatBar();
+    bar.replaceChildren();
+    const fn = img.getAttribute('data-file') || '';
+    const isSketch = img.hasAttribute('data-sketch') || fn.startsWith('sketch_');
+    const setSize = (cls) => {
+      img.classList.remove('img-sm', 'img-md', 'img-lg');
+      img.classList.add(cls, 'sel');
+      emitChange();
+      renderImgFloatBar(img);
+      requestAnimationFrame(updateImgFloatBarPos);
+    };
+    bar.appendChild(h('button', { type: 'button', text: '大图', 'data-tip': '放大预览 (双击 / 空格)', onclick: () => openImageLightbox(img) }));
+    if (!readOnly) {
+      const isSm = img.classList.contains('img-sm');
+      const isMd = img.classList.contains('img-md');
+      const isLg = img.classList.contains('img-lg') || (!isSm && !isMd);
+      bar.append(
+        h('span', { class: 'ifb-sep' }),
+        h('button', { type: 'button', class: isSm ? 'active' : '', text: '小', 'data-tip': '小图宽度', onclick: () => setSize('img-sm') }),
+        h('button', { type: 'button', class: isMd ? 'active' : '', text: '中', 'data-tip': '适中宽度', onclick: () => setSize('img-md') }),
+        h('button', { type: 'button', class: isLg ? 'active' : '', text: '原', 'data-tip': '原始宽度', onclick: () => setSize('img-lg') })
+      );
+      if (isSketch) {
+        bar.append(
+          h('span', { class: 'ifb-sep' }),
+          h('button', { type: 'button', text: '涂鸦', 'data-tip': '继续编辑涂鸦', onclick: () => openSketchModal(img) })
+        );
+      }
+    }
+    bar.append(
+      h('span', { class: 'ifb-sep' }),
+      h('button', {
+        type: 'button', text: '复制', 'data-tip': '复制图片 (Ctrl+C)',
+        onclick: () => {
+          if (typeof MediaViewer !== 'undefined') MediaViewer.copyImageToClipboard(img);
+        },
+      }),
+      h('button', {
+        type: 'button', text: '另存为', 'data-tip': '另存为本地图片',
+        onclick: () => {
+          if (typeof MediaViewer !== 'undefined') MediaViewer.saveMediaAs({ fileName: fn, name: fn || 'image.png', url: img.getAttribute('src') || img.src });
+        },
+      })
+    );
+    if (!readOnly) {
+      bar.appendChild(h('button', {
+        type: 'button', class: 'danger', text: '删除', 'data-tip': '删除图片',
+        onclick: () => { img.remove(); clearSelectedImg(); emitChange(); },
+      }));
+    }
+    updateImgFloatBarPos();
+  }
+
   function selectImg(img) {
     clearSelectedImg();
     selectedImg = img;
     img.classList.add('sel');
+    renderImgFloatBar(img);
   }
 
   function clearSelectedImg() {
     if (selectedImg) selectedImg.classList.remove('sel');
     selectedImg = null;
+    if (imgFloatBar) imgFloatBar.hidden = true;
   }
 
-  /* ---------------- 清单管理 ---------------- */
-  function toggleChecklistItem(li) {
-    const checked = li.getAttribute('data-checked') !== 'true';
-    li.setAttribute('data-checked', checked ? 'true' : 'false');
-    if (Store.settings && Store.settings.autoSortChecklist) sortChecklistUl(li.parentElement);
-    emitChange();
-  }
-
-  function sortChecklistUl(ul) {
-    const items = Array.from(ul.children).filter(c => c.tagName === 'LI');
-    const unchecked = items.filter(c => c.getAttribute('data-checked') !== 'true');
-    const checked = items.filter(c => c.getAttribute('data-checked') === 'true');
-    unchecked.concat(checked).forEach(c => ul.appendChild(c));
-  }
-
+  /* ---------------- 清单批量操作与段落样式 ---------------- */
   function checklistBatch(action) {
     if (readOnly) return;
     const lists = $$('ul.checklist', el);
@@ -1027,12 +1145,11 @@ const Editor = (function () {
       else if (action === 'deleteChecked') {
         items.filter(li => li.getAttribute('data-checked') === 'true').forEach(li => li.remove());
         if (!ul.children.length) ul.replaceWith(h('div', null, h('br')));
-      } else if (action === 'sort') sortChecklistUl(ul);
+      } else if (action === 'sort') RichCore.sortChecklistUl(ul);
     });
     emitChange();
   }
 
-  /* ---------------- 格式与段落样式控制 ---------------- */
   function getCurrentFormatState() {
     const sel = window.getSelection();
     const state = {
@@ -1067,21 +1184,6 @@ const Editor = (function () {
     return state;
   }
 
-  function convertBlockTag(blk, style) {
-    if (!blk || !el.contains(blk)) return;
-    $$('.sec-fold-gutter', blk).forEach(g => g.remove());
-    let next;
-    if (style === 'mono') next = h('div', { class: 'mono' });
-    else if (style === 'h1' || style === 'h2' || style === 'h3' || style === 'blockquote') next = h(style);
-    else next = h('div');
-    while (blk.firstChild) next.appendChild(blk.firstChild);
-    if (!next.textContent && !next.querySelector('br,img')) next.appendChild(h('br'));
-    blk.replaceWith(next);
-    refreshStructure();
-    setCaretEnd(next);
-    emitChange();
-  }
-
   function setBlockStyle(style) {
     if (readOnly) return;
     el.focus();
@@ -1089,72 +1191,21 @@ const Editor = (function () {
     if (!sel.rangeCount) return;
     const li = closestInEditor(sel.anchorNode, 'li');
     if (li) {
-      // 如果在列表中选择标题/正文样式，将该列表项提取为段落块
       const ul = li.parentElement;
       const d = h('div');
       while (li.firstChild) d.appendChild(li.firstChild);
-      ul.before(d);
-      li.remove();
-      if (!ul.children.length) ul.remove();
-      convertBlockTag(d, style);
+      RichCore.splitOutList(ul, li, d);
+      RichCore.convertBlockTag(el, d, style, richHooks);
       return;
     }
     const blk = topBlockOf(sel.anchorNode);
-    if (blk && blk.tagName !== 'TABLE') convertBlockTag(blk, style);
+    if (blk && blk.tagName !== 'TABLE') RichCore.convertBlockTag(el, blk, style, richHooks);
   }
 
   function toggleList(kind) {
     if (readOnly) return;
     el.focus();
-    const sel = window.getSelection();
-    if (!sel.rangeCount) return;
-    const li = closestInEditor(sel.anchorNode, 'li');
-    if (li && li.parentElement) {
-      const parent = li.parentElement;
-      const curKind = parent.tagName === 'OL' ? 'ol' : parent.classList.contains('checklist') ? 'checklist' : parent.classList.contains('dash') ? 'dash' : 'bullet';
-      if (curKind === kind) {
-        // 取消列表 -> 恢复为 div
-        const d = h('div');
-        while (li.firstChild) d.appendChild(li.firstChild);
-        if (!d.firstChild) d.appendChild(h('br'));
-        parent.after(d);
-        li.remove();
-        if (!parent.children.length) parent.remove();
-        setCaretEnd(d);
-        emitChange();
-        return;
-      }
-      // 切换列表类型
-      const newList = kind === 'ol' ? h('ol') : h('ul', { class: kind });
-      Array.from(parent.children).forEach(item => {
-        if (item.tagName === 'LI') {
-          if (kind === 'checklist') { if (!item.hasAttribute('data-checked')) item.setAttribute('data-checked', 'false'); }
-          else item.removeAttribute('data-checked');
-        }
-        newList.appendChild(item);
-      });
-      parent.replaceWith(newList);
-      setCaretEnd(li);
-      emitChange();
-      return;
-    }
-    const blk = topBlockOf(sel.anchorNode);
-    if (!blk || blk.tagName === 'TABLE') return;
-    $$('.sec-fold-gutter', blk).forEach(g => g.remove());
-    const listEl = kind === 'ol' ? h('ol') : h('ul', { class: kind });
-    const newLi = h('li', kind === 'checklist' ? { 'data-checked': 'false' } : null);
-    const hasContent = blk.textContent.trim().length > 0 || !!blk.querySelector('img');
-    if (hasContent) {
-      while (blk.firstChild) newLi.appendChild(blk.firstChild);
-    } else {
-      newLi.appendChild(h('br'));
-    }
-    listEl.appendChild(newLi);
-    blk.replaceWith(listEl);
-    refreshStructure();
-    if (hasContent) setCaretEnd(newLi);
-    else setCaret(newLi, 0);
-    emitChange();
+    RichCore.toggleList(el, kind, richHooks);
   }
 
   function toggleInline(cmd) {
@@ -1167,56 +1218,14 @@ const Editor = (function () {
   function toggleHighlight(color) {
     if (readOnly) return;
     el.focus();
-    const sel = window.getSelection();
-    if (!sel.rangeCount) return;
-    const mk = closestInEditor(sel.anchorNode, 'mark');
-    if (mk && (!color || color === 'none' || mk.classList.contains('hl-' + color))) {
-      // 移除高亮
-      const p = mk.parentNode;
-      while (mk.firstChild) p.insertBefore(mk.firstChild, mk);
-      p.removeChild(mk);
-      p.normalize();
-      emitChange();
-      return;
-    }
-    if (!color || color === 'none') return;
-    lastHighlightColor = color;
-    if (mk) {
-      mk.className = 'hl-' + color;
-      emitChange();
-      return;
-    }
-    const r = sel.getRangeAt(0);
-    if (r.collapsed) return;
-    const mark = h('mark', { class: 'hl-' + color });
-    try {
-      r.surroundContents(mark);
-    } catch (e) {
-      const frag = r.extractContents();
-      mark.appendChild(frag);
-      r.insertNode(mark);
-    }
-    sel.removeAllRanges();
-    const nr = document.createRange();
-    nr.selectNodeContents(mark);
-    sel.addRange(nr);
-    emitChange();
+    if (color && color !== 'none') lastHighlightColor = color;
+    RichCore.toggleHighlight(el, color, richHooks);
   }
 
   function indent(outdent) {
     if (readOnly) return;
     el.focus();
-    const sel = window.getSelection();
-    const li = sel.anchorNode && closestInEditor(sel.anchorNode, 'li');
-    const parentClass = li && li.parentElement ? li.parentElement.className : '';
-    document.execCommand(outdent ? 'outdent' : 'indent', false, null);
-    // 保持子列表样式一致
-    if (parentClass) {
-      const newLi = sel.anchorNode && closestInEditor(sel.anchorNode, 'li');
-      if (newLi && newLi.parentElement && newLi.parentElement.tagName === 'UL' && !newLi.parentElement.className) {
-        newLi.parentElement.className = parentClass;
-      }
-    }
+    RichCore.indentList(el, outdent);
     emitChange();
   }
 
@@ -1229,7 +1238,7 @@ const Editor = (function () {
     const next = h('div', null, h('br'));
     if (blk) blk.after(hr, next);
     else el.append(hr, next);
-    setCaret(next, 0);
+    RichCore.setCaret(next, 0);
     emitChange();
   }
 
@@ -1240,7 +1249,6 @@ const Editor = (function () {
     const st = getCurrentFormatState();
     const box = h('div', { class: 'fmt-pop' });
 
-    // 第一行：标题 / 小标题 / 副标题 / 正文 / 等宽
     const stylesRow = h('div', { class: 'fmt-styles' },
       [
         { id: 'h1', label: '标题', cls: 's-h1', tip: 'Ctrl+Shift+T' },
@@ -1256,15 +1264,30 @@ const Editor = (function () {
       }))
     );
 
-    // 第二行：B / I / U / S
+    const inlineDefs = [
+      { key: 'bold', cmd: 'bold', html: '<b>B</b>', tip: '粗体 (Ctrl+B)' },
+      { key: 'italic', cmd: 'italic', html: '<i>I</i>', tip: '斜体 (Ctrl+I)' },
+      { key: 'underline', cmd: 'underline', html: '<u>U</u>', tip: '下划线 (Ctrl+U)' },
+      { key: 'strike', cmd: 'strikeThrough', html: '<s style="font-weight:600">S</s>', tip: '删除线 (Ctrl+Shift+S)' },
+    ];
+    const inlineBtns = {};
+    const refreshInlineBtns = () => {
+      const cur = getCurrentFormatState();
+      inlineDefs.forEach(d => { inlineBtns[d.key].classList.toggle('active', !!cur[d.key]); });
+    };
     const inlineRow = h('div', { class: 'fmt-row' },
-      h('button', { class: 'fmt-btn' + (st.bold ? ' active' : ''), html: '<b>B</b>', 'data-tip': '粗体 (Ctrl+B)', onclick: () => { toggleInline('bold'); openFormatPopover(btn); } }),
-      h('button', { class: 'fmt-btn' + (st.italic ? ' active' : ''), html: '<i>I</i>', 'data-tip': '斜体 (Ctrl+I)', onclick: () => { toggleInline('italic'); openFormatPopover(btn); } }),
-      h('button', { class: 'fmt-btn' + (st.underline ? ' active' : ''), html: '<u>U</u>', 'data-tip': '下划线 (Ctrl+U)', onclick: () => { toggleInline('underline'); openFormatPopover(btn); } }),
-      h('button', { class: 'fmt-btn' + (st.strike ? ' active' : ''), html: '<s>S</s>', 'data-tip': '删除线 (Ctrl+Shift+S)', onclick: () => { toggleInline('strikeThrough'); openFormatPopover(btn); } })
+      inlineDefs.map(d => {
+        const b = h('button', {
+          class: 'fmt-btn' + (st[d.key] ? ' active' : ''),
+          html: d.html,
+          'data-tip': d.tip,
+          onclick: () => { toggleInline(d.cmd); refreshInlineBtns(); },
+        });
+        inlineBtns[d.key] = b;
+        return b;
+      })
     );
 
-    // 第三行：iOS 18 五色双色调高亮
     const hlRow = h('div', { class: 'hl-dots' },
       h('span', { style: { fontSize: '12px', color: 'var(--text-2)' }, text: '高亮' }),
       h('button', { class: 'hl-dot d-none' + (!st.highlight ? ' active' : ''), text: '无', 'data-tip': '清除高亮', onclick: () => { toggleHighlight('none'); UI.closeMenus(); } }),
@@ -1275,7 +1298,6 @@ const Editor = (function () {
       }))
     );
 
-    // 第四行：列表、块引用、缩进、分隔线
     const listRow = h('div', { class: 'fmt-row' },
       h('button', { class: 'fmt-btn' + (st.list === 'bullet' ? ' active' : ''), text: '• 列表', 'data-tip': '项目符号列表 (Ctrl+Shift+7)', onclick: () => { UI.closeMenus(); toggleList('bullet'); } }),
       h('button', { class: 'fmt-btn' + (st.list === 'dash' ? ' active' : ''), text: '– 短划', 'data-tip': '短划线列表 (Ctrl+Shift+8)', onclick: () => { UI.closeMenus(); toggleList('dash'); } }),
@@ -1301,7 +1323,7 @@ const Editor = (function () {
     if (keyboardOpen) stylesRow.querySelector('button').focus();
   }
 
-  /* ---------------- 添加链接对话框（网址 / 备忘录 / 本篇章节） ---------------- */
+  /* ---------------- 添加链接对话框 ---------------- */
   async function openAddLinkDialog() {
     if (readOnly || !currentNote) return;
     const sel = window.getSelection();
@@ -1374,7 +1396,7 @@ const Editor = (function () {
       const r = s2.getRangeAt(0);
       r.deleteContents();
       r.insertNode(a);
-      setCaretAfter(a);
+      RichCore.setCaretAfter(a);
     } else {
       el.appendChild(a);
     }
@@ -1411,7 +1433,7 @@ const Editor = (function () {
     if (blk) blk.after(tbl, after);
     else el.append(tbl, after);
     const firstTd = $('td', tbl);
-    if (firstTd) setCaret(firstTd, 0);
+    if (firstTd) RichCore.setCaret(firstTd, 0);
     updateTableBarPos();
     emitChange();
   }
@@ -1421,9 +1443,8 @@ const Editor = (function () {
     const cells = $$('td,th', tbl);
     const idx = cells.indexOf(td);
     if (idx + dir >= 0 && idx + dir < cells.length) {
-      setCaretEnd(cells[idx + dir]);
+      RichCore.setCaretEnd(cells[idx + dir]);
     } else if (dir > 0) {
-      // 在最后一个单元格按 Tab 自动新增一行
       activeTableCell = td;
       tableOp('rowAfter');
     }
@@ -1442,12 +1463,12 @@ const Editor = (function () {
       const newTr = h('tr');
       for (let i = 0; i < colCount; i++) newTr.appendChild(h('td', null, h('br')));
       if (op === 'rowBefore') tr.before(newTr); else tr.after(newTr);
-      setCaret(newTr.children[Math.min(colIdx, newTr.children.length - 1)], 0);
+      RichCore.setCaret(newTr.children[Math.min(colIdx, newTr.children.length - 1)], 0);
     } else if (op === 'delRow') {
       if (tbody.children.length <= 1) { tbl.remove(); activeTableCell = null; tableBar.hidden = true; emitChange(); return; }
       const nextTr = tr.nextElementSibling || tr.previousElementSibling;
       tr.remove();
-      if (nextTr) setCaret(nextTr.children[Math.min(colIdx, nextTr.children.length - 1)], 0);
+      if (nextTr) RichCore.setCaret(nextTr.children[Math.min(colIdx, nextTr.children.length - 1)], 0);
     } else if (op === 'colBefore' || op === 'colAfter') {
       Array.from(tbody.children).forEach(row => {
         const ref = row.children[colIdx];
@@ -1458,30 +1479,34 @@ const Editor = (function () {
       if (colCount <= 1) { tbl.remove(); activeTableCell = null; tableBar.hidden = true; emitChange(); return; }
       Array.from(tbody.children).forEach(row => { if (row.children[colIdx]) row.children[colIdx].remove(); });
       const curRow = tbody.children[0];
-      if (curRow && curRow.children[0]) setCaret(curRow.children[Math.max(0, colIdx - 1)], 0);
+      if (curRow && curRow.children[0]) RichCore.setCaret(curRow.children[Math.max(0, colIdx - 1)], 0);
     } else if (op === 'delTable') {
       const next = tbl.nextElementSibling || h('div', null, h('br'));
       if (!next.parentNode) tbl.after(next);
       tbl.remove();
       activeTableCell = null;
       tableBar.hidden = true;
-      setCaret(next, 0);
+      RichCore.setCaret(next, 0);
     }
     updateTableBarPos();
     emitChange();
   }
 
   function onSelectionChange() {
-    const sel = window.getSelection();
-    if (!sel || !sel.rangeCount || !el.contains(sel.anchorNode) || readOnly) {
-      activeTableCell = null;
-      if (tableBar) tableBar.hidden = true;
-      return;
-    }
-    rememberSelection();
-    const td = closestInEditor(sel.anchorNode, 'td,th');
-    activeTableCell = td;
-    updateTableBarPos();
+    if (selRaf) return;
+    selRaf = requestAnimationFrame(() => {
+      selRaf = 0;
+      const sel = window.getSelection();
+      if (!sel || !sel.rangeCount || !el.contains(sel.anchorNode) || readOnly) {
+        activeTableCell = null;
+        if (tableBar) tableBar.hidden = true;
+        return;
+      }
+      if (!pendingEmitTimer) rememberSelection();
+      const td = closestInEditor(sel.anchorNode, 'td,th');
+      activeTableCell = td;
+      updateTableBarPos();
+    });
   }
 
   function updateTableBarPos() {
@@ -1494,12 +1519,13 @@ const Editor = (function () {
     const sr = scrollEl.getBoundingClientRect();
     if (r.bottom < sr.top || r.top > sr.bottom) { tableBar.hidden = true; return; }
     tableBar.hidden = false;
+    const barW = tableBar.offsetWidth || 320;
     const top = r.top - 36 >= sr.top ? (r.top - 36) : Math.min(sr.bottom - 36, r.bottom + 4);
-    tableBar.style.left = Math.max(sr.left + 12, Math.min(r.left, window.innerWidth - 360)) + 'px';
+    tableBar.style.left = Math.max(sr.left + 12, Math.min(r.left, window.innerWidth - barW - 12)) + 'px';
     tableBar.style.top = top + 'px';
   }
 
-  /* ---------------- 图片插入、粘贴与拖拽 ---------------- */
+  /* ---------------- 图片、附件、链接卡片与涂鸦 ---------------- */
   async function insertImagesFromPicker() {
     if (readOnly || !currentNote) return;
     const owner = currentNote;
@@ -1511,9 +1537,11 @@ const Editor = (function () {
   }
 
   function imageBlock(src, fileName, isSketch) {
-    const attrs = { src, 'data-file': fileName || '', class: isSketch ? 'img-lg' : 'img-md' };
+    const attrs = { src, 'data-file': fileName || '', class: isSketch ? 'img-lg' : 'img-md', loading: 'lazy', decoding: 'async' };
     if (isSketch) attrs['data-sketch'] = 'true';
-    return h('div', null, h('img', attrs));
+    const img = h('img', attrs);
+    if (typeof MediaViewer !== 'undefined') MediaViewer.attachImageFallback(img);
+    return h('div', null, img);
   }
 
   function insertImgElement(src, fileName, isSketch) {
@@ -1523,7 +1551,7 @@ const Editor = (function () {
     const block = imageBlock(src, fileName, isSketch);
     if (blk) blk.after(block, after);
     else el.append(block, after);
-    setCaret(after, 0);
+    RichCore.setCaret(after, 0);
   }
 
   async function insertFilesFromPicker() {
@@ -1553,7 +1581,7 @@ const Editor = (function () {
       'data-name': f.origName || f.fileName || '附件',
       'data-size': String(f.size || 0),
       'data-ext': ext,
-      'data-expanded': ext === 'pdf' ? 'true' : 'false',
+      'data-expanded': 'false',
     });
   }
 
@@ -1565,7 +1593,7 @@ const Editor = (function () {
     if (blk) blk.after(card, after);
     else el.append(card, after);
     hydrateRichCards();
-    setCaret(after, 0);
+    RichCore.setCaret(after, 0);
   }
 
   async function insertLinkCardAtSelection(url, customTitle, replaceNode) {
@@ -1609,210 +1637,22 @@ const Editor = (function () {
     } catch (e) { }
   }
 
-  /* ---------------- 内置手绘涂鸦画板 (Sketch Canvas) ---------------- */
-  async function openSketchModal(targetImg) {
-    const owner = currentNote;
-    if (readOnly || !currentNote) return;
-
-    let tool = 'pen'; // pen | marker | eraser | line | rect | arrow
-    let color = '#1D1D1F';
-    let size = 3.5;
-    const undoStack = [];
-    const redoStack = [];
-
-    const canvas = h('canvas', { width: '880', height: '480' });
-    const ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-    if (targetImg && targetImg.src) {
-      await new Promise((resolve) => {
-        const im = new Image();
-        im.crossOrigin = 'anonymous';
-        im.onload = () => {
-          const scale = Math.min(canvas.width / im.width, canvas.height / im.height, 1);
-          const w = im.width * scale, hh = im.height * scale;
-          ctx.drawImage(im, (canvas.width - w) / 2, (canvas.height - hh) / 2, w, hh);
-          resolve();
-        };
-        im.onerror = () => resolve();
-        im.src = targetImg.src;
-      });
-    }
-
-    const pushState = () => {
-      undoStack.push(ctx.getImageData(0, 0, canvas.width, canvas.height));
-      if (undoStack.length > 25) undoStack.shift();
-      redoStack.length = 0;
-    };
-    pushState();
-
-    const toolDefs = [
-      { id: 'pen', label: '钢笔' },
-      { id: 'marker', label: '马克笔' },
-      { id: 'line', label: '直线' },
-      { id: 'arrow', label: '箭头' },
-      { id: 'rect', label: '矩形' },
-      { id: 'eraser', label: '橡皮' },
-    ];
-    const colors = ['#1D1D1F', '#D70015', '#F58200', '#E0B000', '#159947', '#0066CC', '#7B3FE4'];
-
-    const toolBtns = toolDefs.map(t => h('button', {
-      class: 'sk-tool' + (t.id === tool ? ' active' : ''),
-      text: t.label,
-      onclick: () => { tool = t.id; toolBtns.forEach((b, i) => b.classList.toggle('active', toolDefs[i].id === tool)); },
-    }));
-
-    const swatchBtns = colors.map(c => h('button', {
-      class: 'sk-swatch' + (c === color ? ' active' : ''),
-      style: { background: c },
-      onclick: () => {
-        color = c;
-        if (tool === 'eraser') { tool = 'pen'; toolBtns.forEach((b, i) => b.classList.toggle('active', toolDefs[i].id === tool)); }
-        swatchBtns.forEach((b, i) => b.classList.toggle('active', colors[i] === color));
-      },
-    }));
-
-    const sizeSel = h('select', { style: { width: '72px', height: '28px', fontSize: '12px' } },
-      h('option', { value: '2', text: '细线' }),
-      h('option', { value: '3.5', text: '中线' }),
-      h('option', { value: '7', text: '粗线' })
-    );
-    sizeSel.value = '3.5';
-    sizeSel.onchange = () => { size = Number(sizeSel.value) || 3.5; };
-
-    const doUndo = () => {
-      if (undoStack.length <= 1) return;
-      redoStack.push(undoStack.pop());
-      ctx.putImageData(undoStack[undoStack.length - 1], 0, 0);
-    };
-    const doRedo = () => {
-      if (!redoStack.length) return;
-      const st = redoStack.pop();
-      undoStack.push(st);
-      ctx.putImageData(st, 0, 0);
-    };
-    const doClear = () => {
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      pushState();
-    };
-
-    const bar = h('div', { class: 'sketch-bar' },
-      toolBtns,
-      h('span', { class: 'tb-sep' }),
-      swatchBtns,
-      h('span', { class: 'tb-sep' }),
-      sizeSel,
-      h('div', { class: 'flex1' }),
-      h('button', { class: 'sk-tool', text: '撤销', onclick: doUndo }),
-      h('button', { class: 'sk-tool', text: '重做', onclick: doRedo }),
-      h('button', { class: 'sk-tool', text: '清空', onclick: doClear })
-    );
-
-    let drawing = false, sx = 0, sy = 0, baseSnap = null;
-    const pt = (ev) => {
-      const r = canvas.getBoundingClientRect();
-      return { x: (ev.clientX - r.left) * (canvas.width / r.width), y: (ev.clientY - r.top) * (canvas.height / r.height) };
-    };
-
-    canvas.addEventListener('pointerdown', (ev) => {
-      ev.preventDefault();
-      canvas.setPointerCapture(ev.pointerId);
-      drawing = true;
-      const p = pt(ev);
-      sx = p.x; sy = p.y;
-      baseSnap = ctx.getImageData(0, 0, canvas.width, canvas.height);
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      if (tool === 'pen' || tool === 'marker' || tool === 'eraser') {
-        ctx.save();
-        ctx.beginPath();
-        ctx.moveTo(sx, sy);
-      }
-    });
-
-    canvas.addEventListener('pointermove', (ev) => {
-      if (!drawing) return;
-      const p = pt(ev);
-      if (tool === 'pen' || tool === 'eraser') {
-        ctx.globalAlpha = 1;
-        ctx.strokeStyle = tool === 'eraser' ? '#FFFFFF' : color;
-        ctx.lineWidth = tool === 'eraser' ? size * 5 : size;
-        ctx.lineTo(p.x, p.y);
-        ctx.stroke();
-      } else if (tool === 'marker') {
-        ctx.putImageData(baseSnap, 0, 0);
-        ctx.save();
-        ctx.globalAlpha = 0.32;
-        ctx.strokeStyle = color;
-        ctx.lineWidth = size * 4.5;
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
-        ctx.lineTo(p.x, p.y);
-        ctx.stroke();
-        ctx.restore();
-      } else {
-        ctx.putImageData(baseSnap, 0, 0);
-        ctx.save();
-        ctx.strokeStyle = color;
-        ctx.lineWidth = size;
-        ctx.beginPath();
-        if (tool === 'line' || tool === 'arrow') {
-          ctx.moveTo(sx, sy);
-          ctx.lineTo(p.x, p.y);
-          if (tool === 'arrow') {
-            const ang = Math.atan2(p.y - sy, p.x - sx);
-            const hl = 12 + size * 1.5;
-            ctx.moveTo(p.x, p.y);
-            ctx.lineTo(p.x - hl * Math.cos(ang - Math.PI / 6), p.y - hl * Math.sin(ang - Math.PI / 6));
-            ctx.moveTo(p.x, p.y);
-            ctx.lineTo(p.x - hl * Math.cos(ang + Math.PI / 6), p.y - hl * Math.sin(ang + Math.PI / 6));
-          }
-        } else if (tool === 'rect') {
-          ctx.strokeRect(sx, sy, p.x - sx, p.y - sy);
+  function openSketchModal(targetImg) {
+    return EditorSketch.open(targetImg, {
+      getCurrentNote: () => currentNote,
+      isReadOnly: () => readOnly,
+      onSaved: (img, saved) => {
+        if (img && el.contains(img)) {
+          img.src = saved.url;
+          img.setAttribute('data-file', saved.fileName);
+          img.setAttribute('data-sketch', 'true');
+        } else {
+          el.focus();
+          insertImgElement(saved.url, saved.fileName, true);
         }
-        ctx.stroke();
-        ctx.restore();
-      }
+        emitChange();
+      },
     });
-
-    const endStroke = () => {
-      if (!drawing) return;
-      drawing = false;
-      try { ctx.restore(); } catch (e) { }
-      pushState();
-    };
-    canvas.addEventListener('pointerup', endStroke);
-    canvas.addEventListener('pointercancel', endStroke);
-
-    const body = h('div', { class: 'form-grid' }, bar, h('div', { class: 'sketch-stage' }, canvas));
-    const ok = await UI.modal({
-      cls: 'sketch-modal',
-      title: targetImg ? '编辑手绘涂鸦' : '新建手绘涂鸦',
-      body,
-      dismissable: false,
-      buttons: [
-        { label: '取消', value: false },
-        { label: targetImg ? '更新涂鸦' : '插入备忘录', primary: true, value: true },
-      ],
-    });
-    if (!ok) return;
-
-    const dataUrl = canvas.toDataURL('image/png');
-    const b64 = dataUrl.split(',')[1];
-    if (!owner || owner !== currentNote || readOnly) return;
-    const saved = await Bridge.call('saveMedia', { ext: 'png', base64: b64, sketch: true, privateMedia: Store.isFolderProtected(owner.folderId) });
-    if (owner !== currentNote || readOnly || !saved) return;
-    if (targetImg && el.contains(targetImg)) {
-      targetImg.src = saved.url;
-      targetImg.setAttribute('data-file', saved.fileName);
-      targetImg.setAttribute('data-sketch', 'true');
-    } else {
-      el.focus();
-      insertImgElement(saved.url, saved.fileName, true);
-    }
-    emitChange();
   }
 
   async function saveFileBlobToMedia(file, owner) {
@@ -1885,7 +1725,6 @@ const Editor = (function () {
       return;
     }
     if (!transfer.types.includes('Files')) return;
-    // Stop WebView2 from navigating to a dropped file outside an editable note.
     e.preventDefault();
     const editable = inside && currentNote && !readOnly && scrollEl.getClientRects().length > 0;
     transfer.dropEffect = editable ? 'copy' : 'none';
@@ -1897,8 +1736,6 @@ const Editor = (function () {
     const owner = currentNote;
     const files = Array.from(e.dataTransfer.files);
     if (!files.length) return;
-    // Attachments are top-level document blocks. Remember their position before
-    // reading the files; focus and selection can change while the host saves them.
     const before = Array.from(el.children).find(block => {
       const rect = block.getBoundingClientRect();
       return rect.height > 0 && e.clientY < rect.top + rect.height / 2;
@@ -1914,14 +1751,14 @@ const Editor = (function () {
     }
     if (before && before.parentNode !== el) return;
     el.focus({ preventScroll: true });
-    setCaret(el, before ? Array.prototype.indexOf.call(el.childNodes, before) : el.childNodes.length);
+    RichCore.setCaret(el, before ? Array.prototype.indexOf.call(el.childNodes, before) : el.childNodes.length);
     rememberSelection();
     const after = h('div', null, h('br'));
     const batch = document.createDocumentFragment();
     batch.append(...blocks, after);
     el.insertBefore(batch, before || null);
     refreshStructure();
-    setCaret(after, 0);
+    RichCore.setCaret(after, 0);
     emitChange();
   }
 
@@ -1940,15 +1777,23 @@ const Editor = (function () {
     if (e.target.tagName === 'IMG' && el.contains(e.target)) {
       const img = e.target;
       selectImg(img);
-      const isSketch = img.hasAttribute('data-sketch') || (img.getAttribute('data-file') || '').startsWith('sketch_');
+      const fn = img.getAttribute('data-file') || '';
+      const isSketch = img.hasAttribute('data-sketch') || fn.startsWith('sketch_');
+      items.push(
+        { label: '大图预览', icon: 'image', action: () => openImageLightbox(img) },
+        { label: '复制图片', icon: 'copy', action: () => { if (typeof MediaViewer !== 'undefined') MediaViewer.copyImageToClipboard(img); } },
+        { label: '另存为…', icon: 'download', action: () => { if (typeof MediaViewer !== 'undefined') MediaViewer.saveMediaAs({ fileName: fn, name: fn || 'image.png', url: img.getAttribute('src') || img.src }); } },
+        (Bridge.isWV2 && fn) ? { label: '用系统默认查看器打开', icon: 'share', action: () => { if (typeof MediaViewer !== 'undefined') MediaViewer.openMediaFile(fn, fn); } } : null,
+        { sep: true }
+      );
       if (isSketch && !readOnly) {
         items.push({ label: '继续编辑涂鸦…', icon: 'sketch', action: () => openSketchModal(img) }, { sep: true });
       }
       items.push(
         { header: '图片显示尺寸' },
-        { label: '小图', checked: img.classList.contains('img-sm'), action: () => { img.className = 'img-sm sel'; emitChange(); } },
-        { label: '适中', checked: img.classList.contains('img-md'), action: () => { img.className = 'img-md sel'; emitChange(); } },
-        { label: '原始宽度', checked: img.classList.contains('img-lg') || (!img.classList.contains('img-sm') && !img.classList.contains('img-md')), action: () => { img.className = 'img-lg sel'; emitChange(); } },
+        { label: '小图', checked: img.classList.contains('img-sm'), action: () => { img.className = 'img-sm sel'; emitChange(); renderImgFloatBar(img); } },
+        { label: '适中', checked: img.classList.contains('img-md'), action: () => { img.className = 'img-md sel'; emitChange(); renderImgFloatBar(img); } },
+        { label: '原始宽度', checked: img.classList.contains('img-lg') || (!img.classList.contains('img-sm') && !img.classList.contains('img-md')), action: () => { img.className = 'img-lg sel'; emitChange(); renderImgFloatBar(img); } },
         { sep: true },
         { label: '删除图片', icon: 'trash', danger: true, disabled: readOnly, action: () => { img.remove(); clearSelectedImg(); emitChange(); } }
       );
@@ -1999,152 +1844,19 @@ const Editor = (function () {
     UI.menu(items, e.clientX, e.clientY);
   }
 
-  /* ---------------- 篇内查找与替换 ---------------- */
-  function initFindBar() {
-    const inp = $('#find-input');
-    const repRow = $('#replace-row');
-    inp.addEventListener('input', () => runFind(inp.value));
-    inp.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') { e.preventDefault(); stepFind(e.shiftKey ? -1 : 1); }
-      else if (e.key === 'Escape') { e.preventDefault(); closeFindBar(); }
-    });
-    $('#replace-input').addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') { e.preventDefault(); replaceOne(); }
-      else if (e.key === 'Escape') { e.preventDefault(); closeFindBar(); }
-    });
-    $('#find-prev').innerHTML = icon('chevU');
-    $('#find-next').innerHTML = icon('chevD');
-    $('#find-prev').onclick = () => stepFind(-1);
-    $('#find-next').onclick = () => stepFind(1);
-    $('#find-toggle-replace').onclick = () => { repRow.hidden = !repRow.hidden; if (!repRow.hidden) $('#replace-input').focus(); };
-    $('#find-done').onclick = () => closeFindBar();
-    $('#replace-one').onclick = () => replaceOne();
-    $('#replace-all').onclick = () => replaceAll();
-  }
-
-  function openFindBar(withReplace, initialQuery) {
-    if (!currentNote) return;
-    $('#findbar').hidden = false;
-    $('#replace-row').hidden = !withReplace || readOnly;
-    $('#find-toggle-replace').hidden = readOnly;
-    const inp = $('#find-input');
-    if (initialQuery != null) inp.value = initialQuery;
-    inp.focus();
-    inp.select();
-    runFind(inp.value);
-  }
-
-  function closeFindBar() {
-    $('#findbar').hidden = true;
-    clearFindHighlights();
-    $('#find-count').textContent = '';
-  }
-
-  function clearFindHighlights() {
-    suppressInput = true;
-    $$('span.find-hit', el).forEach(sp => {
-      const p = sp.parentNode;
-      if (!p) return;
-      while (sp.firstChild) p.insertBefore(sp.firstChild, sp);
-      p.removeChild(sp);
-      p.normalize();
-    });
-    suppressInput = false;
-    findHits = [];
-    findIdx = -1;
-  }
-
-  function runFind(query) {
-    clearFindHighlights();
-    const q = (query || '').trim();
-    if (!q) { $('#find-count').textContent = ''; return; }
-    suppressInput = true;
-    const lq = q.toLowerCase();
-    const textNodes = [];
-    (function collect(node) {
-      for (let c = node.firstChild; c; c = c.nextSibling) {
-        if (c.nodeType === 3) textNodes.push(c);
-        else if (c.nodeType === 1 && !c.classList.contains('sec-fold-gutter')) collect(c);
-      }
-    })(el);
-
-    for (const tn of textNodes) {
-      const val = tn.nodeValue;
-      const lower = val.toLowerCase();
-      let pos = 0, idx;
-      if (lower.indexOf(lq) < 0) continue;
-      const frag = document.createDocumentFragment();
-      while ((idx = lower.indexOf(lq, pos)) >= 0) {
-        if (idx > pos) frag.appendChild(document.createTextNode(val.slice(pos, idx)));
-        const sp = h('span', { class: 'find-hit', text: val.slice(idx, idx + q.length) });
-        findHits.push(sp);
-        frag.appendChild(sp);
-        pos = idx + q.length;
-      }
-      if (pos < val.length) frag.appendChild(document.createTextNode(val.slice(pos)));
-      tn.parentNode.replaceChild(frag, tn);
-    }
-    suppressInput = false;
-    if (findHits.length) {
-      findIdx = 0;
-      highlightCurrentHit();
-    } else {
-      $('#find-count').textContent = '0 项';
-    }
-  }
-
-  function highlightCurrentHit() {
-    findHits.forEach((sp, i) => sp.classList.toggle('current', i === findIdx));
-    if (findHits[findIdx]) {
-      // 如果命中点在折叠章节内，自动展开以显示命中位置
-      const hiddenParent = findHits[findIdx].closest('.sec-hidden');
-      if (hiddenParent) collapseAllSections(false);
-      findHits[findIdx].scrollIntoView({ behavior: 'smooth', block: 'center' });
-      $('#find-count').textContent = (findIdx + 1) + ' / ' + findHits.length;
-    }
-  }
-
-  function stepFind(delta) {
-    if (!findHits.length) return;
-    findIdx = (findIdx + delta + findHits.length) % findHits.length;
-    highlightCurrentHit();
-  }
-
-  function replaceOne() {
-    if (readOnly || !findHits.length || findIdx < 0) return;
-    const sp = findHits[findIdx];
-    const rep = $('#replace-input').value;
-    suppressInput = true;
-    sp.replaceWith(document.createTextNode(rep));
-    suppressInput = false;
-    emitChange();
-    const prevIdx = findIdx;
-    runFind($('#find-input').value);
-    if (findHits.length) {
-      findIdx = Math.min(prevIdx, findHits.length - 1);
-      highlightCurrentHit();
-    }
-  }
-
-  function replaceAll() {
-    if (readOnly || !findHits.length) return;
-    const rep = $('#replace-input').value;
-    const n = findHits.length;
-    suppressInput = true;
-    findHits.forEach(sp => sp.replaceWith(document.createTextNode(rep)));
-    suppressInput = false;
-    findHits = []; findIdx = -1;
-    $('#find-count').textContent = '已替换 ' + n + ' 处';
-    emitChange();
-  }
+  function openFindBar(withReplace, initialQuery) { if (finder) finder.open(withReplace, initialQuery); }
+  function closeFindBar() { if (finder) finder.close(); }
+  function runFind(query) { if (finder) finder.run(query); }
 
   return {
     init,
     load,
+    syncExternalHtml,
+    flushPendingChange,
     get currentNoteId() { return currentNote && currentNote.id; },
     undo, redo, canUndo, canRedo, clearHistory,
     getCleanHtml,
-    finishTransfers: () => Promise.all(pendingTransfers),
+    finishTransfers: () => { flushPendingChange(); return Promise.all(pendingTransfers); },
     updatePaper,
     focusEnd,
     openFormatPopover,

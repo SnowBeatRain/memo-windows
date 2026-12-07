@@ -6,32 +6,55 @@ const Bridge = (function () {
   let seq = 1;
   const pending = new Map();
 
+  // Interactive dialogs and long-running file transfers should not time out prematurely.
+  const NO_TIMEOUT_CMDS = new Set([
+    'pickImages', 'pickFiles', 'importAppleNotes', 'importMarkdown',
+    'exportFile', 'changeDataFolder', 'openMediaFile', 'revealMediaFile', 'saveMediaAs',
+    'downloadUpdate', 'installUpdate', 'print',
+  ]);
+  const DEFAULT_TIMEOUT_MS = 30000;
+
   if (isWV2) {
     window.chrome.webview.addEventListener('message', (ev) => {
       const msg = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
       if (msg && msg.reqId && pending.has(msg.reqId)) {
-        const { resolve, reject } = pending.get(msg.reqId);
+        const entry = pending.get(msg.reqId);
         pending.delete(msg.reqId);
-        if (msg.ok === false) reject(new Error(msg.error || 'Host error'));
-        else resolve(msg.data);
+        if (entry.timer) clearTimeout(entry.timer);
+        if (msg.ok === false) entry.reject(new Error(msg.error || 'Host error'));
+        else entry.resolve(msg.data);
       } else if (msg && msg.event && window.onHostEvent) {
         window.onHostEvent(msg.event, msg.data);
       }
     });
   }
 
-  function call(cmd, payload) {
+  function call(cmd, payload, opts) {
     if (isWV2) {
       return new Promise((resolve, reject) => {
         const reqId = seq++;
-        pending.set(reqId, { resolve, reject });
-        window.chrome.webview.postMessage(JSON.stringify({ reqId, cmd, payload: payload || {} }));
+        const timeoutMs = (opts && typeof opts.timeoutMs === 'number')
+          ? opts.timeoutMs
+          : (NO_TIMEOUT_CMDS.has(cmd) ? 0 : DEFAULT_TIMEOUT_MS);
+        const timer = timeoutMs > 0 ? setTimeout(() => {
+          if (!pending.has(reqId)) return;
+          pending.delete(reqId);
+          reject(new Error('宿主响应超时 (' + cmd + ')'));
+        }, timeoutMs) : null;
+        pending.set(reqId, { resolve, reject, timer });
+        try {
+          window.chrome.webview.postMessage(JSON.stringify({ reqId, cmd, payload: payload || {} }));
+        } catch (err) {
+          pending.delete(reqId);
+          if (timer) clearTimeout(timer);
+          reject(err);
+        }
       });
     }
     return fallbackCall(cmd, payload || {});
   }
 
-  // 浏览器环境兜底（用于独立调试预览）
+  // 浏览器环境兜底（用于独立调试预览与端到端测试）
   async function fallbackCall(cmd, p) {
     const LS_KEY = 'memo_v2_store';
     const LS_BACKUP = LS_KEY + '_backup';
@@ -99,6 +122,8 @@ const Bridge = (function () {
       try { host = new URL(p.url).hostname; } catch (e) { }
       return { url: p.url, title: host, desc: '', host };
     }
+    if (cmd === 'readMediaDataUris') return {};
+    if (cmd === 'cleanupOrphanMedia') return { deletedCount: 0, freedBytes: 0 };
     if (cmd === 'importAppleNotes' || cmd === 'importMarkdown') {
       return new Promise((resolve) => {
         const inp = h('input', { type: 'file', accept: '.md,.markdown,.html,.htm,.txt,.rtf', multiple: true });
@@ -115,13 +140,25 @@ const Bridge = (function () {
         inp.click();
       });
     }
+    if (cmd === 'copyMediaImage') return { native: false };
     if (cmd === 'openMediaFile' || cmd === 'revealMediaFile') { UI.toast('桌面版可直接打开或定位本地附件'); return {}; }
-    if (cmd === 'setTrayConfig') return { hotkeyActive: true };
+    if (cmd === 'saveMediaAs') {
+      if (p.url) {
+        const a = h('a', { href: p.url, download: p.name || p.fileName || 'attachment' });
+        document.body.appendChild(a); a.click(); a.remove();
+        return { saved: true, path: p.name || p.fileName || 'attachment' };
+      }
+      UI.toast('桌面版可直接另存为本地附件');
+      return { saved: false };
+    }
+    if (cmd === 'setTrayConfig') return { hotkeyActive: true, hotkeySpec: p.hotkey || 'ctrl+alt+n' };
     if (cmd === 'openQuickNote') return {};
     if (cmd === 'exportFile') {
       const blob = new Blob([p.content], { type: 'text/plain;charset=utf-8' });
-      const a = h('a', { href: URL.createObjectURL(blob), download: p.defaultName || '备忘录.md' });
+      const url = URL.createObjectURL(blob);
+      const a = h('a', { href: url, download: p.defaultName || '备忘录.md' });
       document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
       return { saved: true, path: p.defaultName };
     }
     if (cmd === 'openExternal') { window.open(p.url, '_blank', 'noopener'); return {}; }
@@ -134,8 +171,11 @@ const Bridge = (function () {
   return { isWV2, call };
 })();
 
-/* ---------------- AES-256-GCM 密码学模块 ---------------- */
+/* ---------------- AES-256-GCM 密码学模块（向后兼容旧版 120k 与无 AAD 密文） ---------------- */
 const CryptoBox = (function () {
+  const LEGACY_ITERATIONS = 120000;
+  const CURRENT_ITERATIONS = 600000;
+
   function b64(buf) {
     const bytes = new Uint8Array(buf);
     const parts = [];
@@ -147,10 +187,11 @@ const CryptoBox = (function () {
   const unb64 = str => Uint8Array.from(atob(str), c => c.charCodeAt(0));
   const enc = new TextEncoder(), dec = new TextDecoder();
 
-  async function deriveWrappingKey(password, saltBytes) {
+  async function deriveWrappingKey(password, saltBytes, iterations) {
+    const iters = Math.max(LEGACY_ITERATIONS, Number(iterations) || LEGACY_ITERATIONS);
     const keyMat = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveKey']);
     return crypto.subtle.deriveKey(
-      { name: 'PBKDF2', salt: saltBytes, iterations: 120000, hash: 'SHA-256' },
+      { name: 'PBKDF2', salt: saltBytes, iterations: iters, hash: 'SHA-256' },
       keyMat,
       { name: 'AES-GCM', length: 256 },
       false,
@@ -162,47 +203,75 @@ const CryptoBox = (function () {
     const salt = crypto.getRandomValues(new Uint8Array(16));
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const rawVault = crypto.getRandomValues(new Uint8Array(32));
-    const wrapKey = await deriveWrappingKey(password, salt);
-    const wrapped = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, wrapKey, rawVault);
-    const vaultKey = await crypto.subtle.importKey('raw', rawVault, { name: 'AES-GCM' }, true, ['encrypt', 'decrypt']);
-    return {
-      config: { salt: b64(salt), iv: b64(iv), wrapped: b64(wrapped), hint: hint || '' },
-      vaultKey,
-    };
+    try {
+      const wrapKey = await deriveWrappingKey(password, salt, CURRENT_ITERATIONS);
+      const wrapped = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, wrapKey, rawVault);
+      const vaultKey = await crypto.subtle.importKey('raw', rawVault, { name: 'AES-GCM' }, true, ['encrypt', 'decrypt']);
+      return {
+        config: { salt: b64(salt), iv: b64(iv), wrapped: b64(wrapped), hint: hint || '', iterations: CURRENT_ITERATIONS },
+        vaultKey,
+      };
+    } finally {
+      rawVault.fill(0);
+    }
   }
 
   async function unlockVault(password, config) {
-    const wrapKey = await deriveWrappingKey(password, unb64(config.salt));
-    const rawVault = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(config.iv) }, wrapKey, unb64(config.wrapped));
-    return crypto.subtle.importKey('raw', rawVault, { name: 'AES-GCM' }, true, ['encrypt', 'decrypt']);
+    const iterations = Number(config && config.iterations) || LEGACY_ITERATIONS;
+    const wrapKey = await deriveWrappingKey(password, unb64(config.salt), iterations);
+    const rawBuf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(config.iv) }, wrapKey, unb64(config.wrapped));
+    const rawBytes = new Uint8Array(rawBuf);
+    try {
+      return await crypto.subtle.importKey('raw', rawBytes, { name: 'AES-GCM' }, true, ['encrypt', 'decrypt']);
+    } finally {
+      rawBytes.fill(0);
+    }
   }
 
   async function rewrapVault(vaultKey, newPassword, newHint) {
-    const rawVault = await crypto.subtle.exportKey('raw', vaultKey);
-    const salt = crypto.getRandomValues(new Uint8Array(16));
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const wrapKey = await deriveWrappingKey(newPassword, salt);
-    const wrapped = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, wrapKey, rawVault);
-    return { salt: b64(salt), iv: b64(iv), wrapped: b64(wrapped), hint: newHint || '' };
+    const rawBuf = await crypto.subtle.exportKey('raw', vaultKey);
+    const rawBytes = new Uint8Array(rawBuf);
+    try {
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const wrapKey = await deriveWrappingKey(newPassword, salt, CURRENT_ITERATIONS);
+      const wrapped = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, wrapKey, rawBytes);
+      return { salt: b64(salt), iv: b64(iv), wrapped: b64(wrapped), hint: newHint || '', iterations: CURRENT_ITERATIONS };
+    } finally {
+      rawBytes.fill(0);
+    }
   }
 
-  async function encryptText(vaultKey, plainStr) {
+  async function encryptText(vaultKey, plainStr, aad) {
     const iv = crypto.getRandomValues(new Uint8Array(12));
-    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, vaultKey, enc.encode(plainStr));
-    return { iv: b64(iv), ct: b64(ct) };
+    const algo = aad ? { name: 'AES-GCM', iv, additionalData: enc.encode(String(aad)) } : { name: 'AES-GCM', iv };
+    const ct = await crypto.subtle.encrypt(algo, vaultKey, enc.encode(plainStr));
+    const pack = { iv: b64(iv), ct: b64(ct) };
+    if (aad) pack.v = 2;
+    return pack;
   }
 
-  async function decryptText(vaultKey, pack) {
-    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(pack.iv) }, vaultKey, unb64(pack.ct));
+  async function decryptText(vaultKey, pack, aad) {
+    const iv = unb64(pack.iv);
+    const ct = unb64(pack.ct);
+    const useAad = pack && pack.v === 2 && aad;
+    const algo = useAad ? { name: 'AES-GCM', iv, additionalData: enc.encode(String(aad)) } : { name: 'AES-GCM', iv };
+    const pt = await crypto.subtle.decrypt(algo, vaultKey, ct);
     return dec.decode(pt);
   }
 
-  return { createVault, unlockVault, rewrapVault, encryptText, decryptText };
+  return { createVault, unlockVault, rewrapVault, encryptText, decryptText, LEGACY_ITERATIONS, CURRENT_ITERATIONS };
 })();
 
-/* ---------------- Store ---------------- */
+/* ---------------- Store（带存储接口抽象、O(1) 索引与脏标记增量加密） ---------------- */
 const Store = (function () {
   const TRASH_TTL = 30 * 86400 * 1000;
+  const AUTO_SAVE_DEBOUNCE_MS = 700;
+
+  let adapter = {
+    load: (backup) => Bridge.call('loadStore', { backup: !!backup }),
+    save: (payload) => Bridge.call('saveStore', payload),
+  };
 
   let data = null;
   let dataPath = '';
@@ -210,11 +279,17 @@ const Store = (function () {
   let sessionVaultKey = null;
   const sessionHtml = new Map(); // noteId -> decrypted html in RAM
   const pendingEncryptedEdits = new Map(); // noteId -> latest encryption completion
+  const noteById = new Map();
+  const folderById = new Map();
+  const smartFolderById = new Map();
+  const vaultCipherCache = new Map(); // rootFolderId -> { plainJson, vault }
   let saveQueue = Promise.resolve();
   let privacyRevision = 0;
   let savedPrivacyRevision = 0;
+  let mediaSyncDirty = true;
   let locking = null;
   let idleTimer = null;
+  let lastIdleResetAt = 0;
 
   const DEFAULT_SETTINGS = {
     theme: 'system',
@@ -238,6 +313,16 @@ const Store = (function () {
     desktopStickyPinned: false,
     desktopPendingColor: 'butter',
   };
+
+  function rebuildIndexes() {
+    noteById.clear();
+    folderById.clear();
+    smartFolderById.clear();
+    if (!data) return;
+    for (const n of data.notes || []) noteById.set(n.id, n);
+    for (const f of data.folders || []) folderById.set(f.id, f);
+    for (const sf of data.smartFolders || []) smartFolderById.set(sf.id, sf);
+  }
 
   function makeInitialStore() {
     const now = Date.now();
@@ -275,10 +360,11 @@ const Store = (function () {
     };
   }
 
+  // Single-pass DOM parsing: reuses the parsed <template> for both metadata and text extraction.
   function analyzeHtml(html) {
     const t = document.createElement('template');
     t.innerHTML = html || '';
-    const text = htmlToText(html || '');
+    const text = domToText(t.content);
     const tp = titleAndPreview(text);
     const tags = extractTags(text);
     const checkItems = $$('ul.checklist > li', t.content);
@@ -290,9 +376,10 @@ const Store = (function () {
     const attachments = [];
     $$('img', t.content).forEach(im => {
       const src = im.getAttribute('src') || '';
-      const fn = im.getAttribute('data-file') || src.split('/').pop() || '图片';
+      const rawFn = im.getAttribute('data-file') || (src.startsWith('https://media.memo/') ? src.slice('https://media.memo/'.length) : '');
+      const fn = MEDIA_NAME_RE.test(rawFn) ? rawFn : '';
       const isSketch = im.hasAttribute('data-sketch') || fn.startsWith('sketch_');
-      attachments.push({ kind: isSketch ? 'sketch' : 'image', url: src, fileName: fn, name: isSketch ? '手绘涂鸦' : fn });
+      attachments.push({ kind: isSketch ? 'sketch' : 'image', url: src, fileName: fn, name: isSketch ? '手绘涂鸦' : (fn || '图片') });
     });
     $$('.att-card', t.content).forEach(card => {
       const ext = (card.getAttribute('data-ext') || '').toLowerCase();
@@ -356,22 +443,22 @@ const Store = (function () {
     }, base, meta);
   }
 
-  const saveDebounced = debounce(() => persistNow(), 350);
+  const saveDebounced = debounce(() => persistNow(), AUTO_SAVE_DEBOUNCE_MS);
 
-  function protectionRoot(folderId, folders) {
+  function protectionRoot(folderId, foldersMap) {
     let root = null;
-    let folder = folders.get(folderId);
+    let folder = foldersMap.get(folderId);
     const visited = new Set();
     while (folder && !visited.has(folder.id)) {
       if (folder.protected) root = folder;
       visited.add(folder.id);
-      folder = folders.get(folder.parentId);
+      folder = foldersMap.get(folder.parentId);
     }
     return root;
   }
 
   function folderProtection(id) {
-    return protectionRoot(id, new Map(data.folders.map(f => [f.id, f])));
+    return protectionRoot(id, folderById);
   }
   function isFolderProtected(id) { return !!folderProtection(id); }
   function isFolderSealed(id) {
@@ -382,50 +469,91 @@ const Store = (function () {
     if (isFolderSealed(id)) throw new Error('请先解锁文件夹。');
   }
 
-  // Only the outermost protected folder is visible on disk. A separately protected
-  // child keeps its flag inside the parent's ciphertext when the parent is opened.
+  // Only the outermost protected folder is visible on disk.
+  // Unmodified protected folders reuse their cached ciphertext to avoid re-encrypting the entire vault on every save.
   async function writeSnapshot() {
     if (!data) return;
     const revision = privacyRevision;
-    const disk = JSON.parse(JSON.stringify(data));
-    const folders = new Map(disk.folders.map(f => [f.id, f]));
+    const forceMediaSync = mediaSyncDirty || revision > savedPrivacyRevision;
     const owners = new Map();
     const groups = new Map();
-    for (const folder of disk.folders) {
-      const owner = protectionRoot(folder.id, folders);
+
+    for (const folder of data.folders) {
+      const owner = protectionRoot(folder.id, folderById);
       if (!owner) continue;
       owners.set(folder.id, owner);
-      if (owner.vault) continue; // ciphertext loaded from disk and still closed
+      if (owner.vault) continue;
       if (!groups.has(owner.id)) groups.set(owner.id, { rootId: owner.id, folders: [], notes: [] });
       groups.get(owner.id).folders.push(folder);
     }
-    disk.notes = disk.notes.filter(note => {
+
+    const diskNotes = [];
+    for (const note of data.notes) {
       const owner = owners.get(note.folderId);
-      if (!owner) return true;
+      if (!owner) {
+        diskNotes.push(note);
+        continue;
+      }
       if (owner.vault) throw new Error('文件夹已锁定，无法写入新内容。');
       groups.get(owner.id).notes.push(note);
-      return false;
-    });
-    disk.folders = disk.folders.filter(f => !owners.has(f.id) || owners.get(f.id) === f);
-    const key = sessionVaultKey;
-    for (const [id, group] of groups) {
-      if (!key) throw new Error('请先解锁文件夹。');
-      const root = folders.get(id);
-      const vault = await CryptoBox.encryptText(key, JSON.stringify(group));
-      const shell = { id: root.id, name: root.name, parentId: root.parentId, system: !!root.system, protected: true, vault };
-      disk.folders[disk.folders.indexOf(root)] = shell;
     }
-    const finalizeMedia = key && await FolderMedia.prepare(
-      Array.from(groups.values()).flatMap(group => group.notes), disk.notes, key);
-    await Bridge.call('saveStore', { json: JSON.stringify(disk), secureBackup: revision > savedPrivacyRevision });
+
+    const diskFolders = [];
+    const key = sessionVaultKey;
+    for (const folder of data.folders) {
+      const owner = owners.get(folder.id);
+      if (owner && owner !== folder) continue;
+      if (!owner || owner.vault) {
+        diskFolders.push(folder);
+        continue;
+      }
+      if (!key) throw new Error('请先解锁文件夹。');
+      const group = groups.get(folder.id);
+      const plainJson = JSON.stringify(group);
+      const cached = vaultCipherCache.get(folder.id);
+      let vault;
+      if (cached && cached.key === key && cached.plainJson === plainJson) {
+        vault = cached.vault;
+      } else {
+        vault = await CryptoBox.encryptText(key, plainJson, 'folder:' + folder.id);
+        vaultCipherCache.set(folder.id, { key, plainJson, vault });
+      }
+      diskFolders.push({
+        id: folder.id,
+        name: folder.name,
+        parentId: folder.parentId,
+        system: !!folder.system,
+        protected: true,
+        vault,
+      });
+    }
+
+    const disk = {
+      version: data.version || 2,
+      folders: diskFolders,
+      smartFolders: data.smartFolders,
+      notes: diskNotes,
+      lockConfig: data.lockConfig,
+      settings: data.settings,
+    };
+
+    const finalizeMedia = key && forceMediaSync
+      ? await FolderMedia.prepare(Array.from(groups.values()).flatMap(g => g.notes), diskNotes, key, revision > savedPrivacyRevision)
+      : null;
+
+    await adapter.save({ json: JSON.stringify(disk), secureBackup: revision > savedPrivacyRevision });
     savedPrivacyRevision = revision;
-    if (finalizeMedia) await finalizeMedia();
+    if (finalizeMedia) {
+      await finalizeMedia();
+      mediaSyncDirty = false;
+    } else if (!key) {
+      mediaSyncDirty = false;
+    }
     return disk;
   }
 
   function persistNow(requireSuccess = false) {
     const saving = saveQueue.then(writeSnapshot);
-    // Preserve save order even when an earlier write failed.
     saveQueue = saving.catch(e => console.error('Save failed:', e));
     return requireSuccess ? saving : saveQueue;
   }
@@ -455,7 +583,7 @@ const Store = (function () {
     for (const backup of [false, true]) {
       let res, parsed;
       try {
-        res = await Bridge.call('loadStore', { backup });
+        res = await adapter.load(backup);
         if (res.storeJson === null) {
           if (backup && !readError) return { res, parsed: null };
           continue;
@@ -471,7 +599,7 @@ const Store = (function () {
         continue;
       }
       if (backup) {
-        await Bridge.call('saveStore', { json: res.storeJson, preserveBackup: true });
+        await adapter.save({ json: res.storeJson, preserveBackup: true });
         UI.toast('已从上次备份恢复笔记库');
       }
       return { res, parsed };
@@ -479,7 +607,10 @@ const Store = (function () {
     throw new Error('无法读取笔记库及其备份。请检查存储权限，或恢复可用的备份后重试。');
   }
 
+  let idleListenersBound = false;
+
   async function init() {
+    vaultCipherCache.clear();
     const { res, parsed } = await loadLibrary();
     dataPath = res.dataPath || '';
     if (res.appVersion) appVersion = res.appVersion;
@@ -498,6 +629,7 @@ const Store = (function () {
         const hasActiveMigrated = migrated.some(n => !n.deletedAt);
         data.notes = hasActiveMigrated ? migrated : data.notes.concat(migrated);
       }
+      rebuildIndexes();
       await persistNow(true);
     } else {
       data.settings = Object.assign({}, DEFAULT_SETTINGS, data.settings || {});
@@ -505,12 +637,16 @@ const Store = (function () {
         data.folders = [{ id: 'notes', name: '备忘录', parentId: null, system: true }].concat(data.folders || []);
       }
       data.smartFolders = data.smartFolders || [];
+      rebuildIndexes();
     }
     purgeExpiredTrash();
-    resetIdleLockTimer();
-    ['mousedown', 'keydown', 'mousemove', 'touchstart'].forEach(ev =>
-      window.addEventListener(ev, () => { if (sessionVaultKey) resetIdleLockTimer(); }, { passive: true })
-    );
+    resetIdleLockTimer(true);
+    if (!idleListenersBound) {
+      idleListenersBound = true;
+      ['mousedown', 'keydown', 'mousemove', 'touchstart'].forEach(ev =>
+        window.addEventListener(ev, () => { if (sessionVaultKey) resetIdleLockTimer(false); }, { passive: true })
+      );
+    }
     return data;
   }
 
@@ -518,10 +654,17 @@ const Store = (function () {
     const cutoff = Date.now() - TRASH_TTL;
     const before = data.notes.length;
     data.notes = data.notes.filter(n => !n.deletedAt || n.deletedAt > cutoff);
-    if (data.notes.length !== before) saveDebounced();
+    if (data.notes.length !== before) {
+      rebuildIndexes();
+      mediaSyncDirty = true;
+      saveDebounced();
+    }
   }
 
-  function resetIdleLockTimer() {
+  function resetIdleLockTimer(force) {
+    const now = Date.now();
+    if (!force && (now - lastIdleResetAt) < 5000) return;
+    lastIdleResetAt = now;
     clearTimeout(idleTimer);
     const mins = Number(data && data.settings && data.settings.autoLockMinutes) || 0;
     if (mins > 0 && sessionVaultKey) {
@@ -531,7 +674,7 @@ const Store = (function () {
           if (window.App && App.onSessionLocked) App.onSessionLocked();
         } catch (e) {
           UI.toast('自动上锁失败：' + e.message);
-          resetIdleLockTimer();
+          resetIdleLockTimer(true);
         }
       }, mins * 60 * 1000);
     }
@@ -547,7 +690,7 @@ const Store = (function () {
     await FolderMedia.unlock(res.vaultKey);
     data.lockConfig = res.config;
     sessionVaultKey = res.vaultKey;
-    resetIdleLockTimer();
+    resetIdleLockTimer(true);
     await persistNow(true);
   }
 
@@ -556,28 +699,34 @@ const Store = (function () {
     const shells = data.folders.filter(f => f.vault);
     const contents = [];
     for (const shell of shells) {
-      const group = JSON.parse(await CryptoBox.decryptText(key, shell.vault));
+      const plainJson = await CryptoBox.decryptText(key, shell.vault, 'folder:' + shell.id);
+      const group = JSON.parse(plainJson);
       if (group.rootId !== shell.id || !group.folders.some(f => f.id === shell.id) || !Array.isArray(group.notes)) {
         throw new Error('加密文件夹数据不完整。');
       }
-      contents.push(group);
+      contents.push({ group, plainJson, vault: shell.vault });
     }
     await FolderMedia.unlock(key);
-    for (const group of contents) {
+    for (const entry of contents) {
+      const group = entry.group;
       const root = getFolder(group.rootId);
-      if (!root.vault) continue;
+      if (!root || !root.vault) continue;
       delete root.vault;
       for (const folder of group.folders) {
         if (folder.id === root.id) Object.assign(root, folder);
         else data.folders.push(folder);
       }
       for (const note of group.notes) data.notes.push(note);
+      vaultCipherCache.set(root.id, { key, plainJson: entry.plainJson, vault: entry.vault });
     }
+    rebuildIndexes();
     sessionVaultKey = key;
-    resetIdleLockTimer();
+    resetIdleLockTimer(true);
     purgeExpiredTrash();
-    // Retry any interrupted media conversion after unlocking.
-    if (shells.length) await persistNow(true);
+    if (shells.length) {
+      mediaSyncDirty = true;
+      await persistNow(true);
+    }
   }
 
   async function unlockWithPassword(password) {
@@ -609,15 +758,20 @@ const Store = (function () {
     if (typeof Editor !== 'undefined') await Editor.finishTransfers();
     let disk;
     let before;
+    let attempts = 0;
     do {
       await finishEncryptedEdits();
       before = JSON.stringify(data);
       disk = await flushForUpdate();
-    } while (before !== JSON.stringify(data));
+      attempts++;
+    } while (before !== JSON.stringify(data) && attempts < 5);
+
     const visible = new Map(disk.folders.map(f => [f.id, f]));
     data.folders = data.folders.filter(f => visible.has(f.id)).map(f => visible.get(f.id).vault ? visible.get(f.id) : f);
     const publicNotes = new Set(disk.notes.map(n => n.id));
     data.notes = data.notes.filter(n => publicNotes.has(n.id));
+    rebuildIndexes();
+    vaultCipherCache.clear();
     sessionVaultKey = null;
     sessionHtml.clear();
     clearTimeout(idleTimer);
@@ -630,6 +784,7 @@ const Store = (function () {
     if (!folder || !sessionVaultKey) throw new Error('请先输入备忘录密码。');
     const wasProtected = !!folder.protected;
     folder.protected = true;
+    mediaSyncDirty = true;
     const revision = ++privacyRevision;
     try {
       await flushForUpdate();
@@ -645,6 +800,8 @@ const Store = (function () {
     if (!folder || !sessionVaultKey || folder.vault) throw new Error('请先解锁文件夹。');
     if (!folder.protected) throw new Error('此文件夹继承上级文件夹的保护。');
     delete folder.protected;
+    vaultCipherCache.delete(folderId);
+    mediaSyncDirty = true;
     const revision = ++privacyRevision;
     try {
       await flushForUpdate();
@@ -661,7 +818,7 @@ const Store = (function () {
     if (!key) return null;
     if (sessionHtml.has(note.id)) return sessionHtml.get(note.id);
     if (!note.enc) return '';
-    const html = await CryptoBox.decryptText(key, note.enc);
+    const html = await CryptoBox.decryptText(key, note.enc, 'note:' + note.id);
     if (sessionVaultKey !== key || getNote(note.id) !== note) return null;
     sessionHtml.set(note.id, html);
     return html;
@@ -671,10 +828,10 @@ const Store = (function () {
     if (!sessionVaultKey) throw new Error('未解锁会话');
     const html = note.locked ? (await getNoteHtml(note)) : (note.html || '');
     const meta = analyzeHtml(html);
-    note.enc = await CryptoBox.encryptText(sessionVaultKey, html);
+    note.enc = await CryptoBox.encryptText(sessionVaultKey, html, 'note:' + note.id);
     note.locked = true;
     note.title = meta.title;
-    // 锁定备忘录不将正文、预览、标签、缩略图落盘
+    // 锁定备忘录不将正文、预览、标签、缩略图落盘，并触发安全备份轮换避免明文残留在 store.backup.json
     note.html = '';
     note.preview = '已锁定';
     note.plain = note.title;
@@ -686,7 +843,9 @@ const Store = (function () {
     note.history = [];
     note.thumb = null;
     sessionHtml.set(note.id, html);
-    await persistNow();
+    privacyRevision++;
+    mediaSyncDirty = true;
+    await persistNow(true);
   }
 
   async function unlockRemoveNoteLock(note) {
@@ -698,11 +857,12 @@ const Store = (function () {
     Object.assign(note, analyzeHtml(html));
     pendingEncryptedEdits.delete(note.id);
     sessionHtml.delete(note.id);
-    await persistNow();
+    mediaSyncDirty = true;
+    await persistNow(true);
   }
 
   const MAX_HISTORY = 10;
-  const SNAPSHOT_INTERVAL = 3 * 60 * 1000; // 3 分钟自动记录一个历史版本点
+  const SNAPSHOT_INTERVAL = 3 * 60 * 1000;
 
   function maybePushHistory(note, prevHtml, newHtml, force) {
     if (!note || note.locked || !prevHtml || prevHtml === newHtml) return;
@@ -723,8 +883,7 @@ const Store = (function () {
   }
 
   function encryptEdit(note, html) {
-    const pending = CryptoBox.encryptText(sessionVaultKey, html).then(ciphertext => {
-      // 连续输入时，较早的加密任务可能最后返回。
+    const pending = CryptoBox.encryptText(sessionVaultKey, html, 'note:' + note.id).then(ciphertext => {
       if (pendingEncryptedEdits.get(note.id) === pending) {
         note.enc = ciphertext;
         pendingEncryptedEdits.delete(note.id);
@@ -735,7 +894,8 @@ const Store = (function () {
   }
 
   async function updateNoteHtml(note, html, touchTime) {
-    if (getNote(note.id) !== note) return; // an editor callback from a folder that has just sealed
+    if (getNote(note.id) !== note) return;
+    const prevAttCount = Array.isArray(note.attachments) ? note.attachments.length : 0;
     const meta = analyzeHtml(html);
     if (!note.locked && note.html) {
       maybePushHistory(note, note.html, html, false);
@@ -753,8 +913,12 @@ const Store = (function () {
       note.hasUnchecked = false;
       note.hasAttachment = false;
       sessionHtml.set(note.id, html);
+      mediaSyncDirty = true;
       await encryptEdit(note, html);
     } else {
+      if (meta.attachments.length !== prevAttCount || html.indexOf('https://media.memo/') >= 0) {
+        mediaSyncDirty = true;
+      }
       note.html = html;
       Object.assign(note, meta);
     }
@@ -767,6 +931,7 @@ const Store = (function () {
     note.html = snapHtml;
     note.modified = Date.now();
     Object.assign(note, analyzeHtml(snapHtml));
+    mediaSyncDirty = true;
     saveDebounced();
   }
 
@@ -793,13 +958,25 @@ const Store = (function () {
     return list;
   }
 
+  async function cleanupOrphanMedia(force) {
+    if (!Bridge.isWV2) return { deletedCount: 0, freedBytes: 0 };
+    if (data.folders.some(f => !!f.vault)) {
+      throw new Error('请先解锁所有加密文件夹，再清理未引用附件。');
+    }
+    if (data.notes.some(n => n.locked && n.enc) && !sessionVaultKey) {
+      throw new Error('请先输入密码解锁加锁备忘录，再清理未引用附件。');
+    }
+    await flushForUpdate();
+    const keepNames = await FolderMedia.collectAllReferences(data.notes, sessionVaultKey);
+    return Bridge.call('cleanupOrphanMedia', { keepNames, force: !!force });
+  }
+
   function ensureFolderPath(chain, fallbackFolderId) {
     if (!Array.isArray(chain) || !chain.length) {
       const dest = getFolder(fallbackFolderId) ? fallbackFolderId : 'notes';
       requireOpenFolder(dest);
       return dest;
     }
-    // Preserve imported folder hierarchies inside the selected private destination.
     let parentId = fallbackFolderId && isFolderProtected(fallbackFolderId) ? fallbackFolderId : null;
     requireOpenFolder(parentId);
     for (const rawName of chain) {
@@ -809,6 +986,7 @@ const Store = (function () {
       if (!existing) {
         existing = { id: 'f_' + uid(), name, parentId, system: false, sortBy: null, sortDir: null, collapsed: false };
         data.folders.push(existing);
+        folderById.set(existing.id, existing);
       }
       requireOpenFolder(existing.id);
       parentId = existing.id;
@@ -856,8 +1034,10 @@ const Store = (function () {
         modified: Number(it.modified) || Date.now(),
       });
       data.notes.unshift(n);
+      noteById.set(n.id, n);
       created.push(n);
     }
+    mediaSyncDirty = true;
     saveDebounced();
     return created;
   }
@@ -866,7 +1046,7 @@ const Store = (function () {
   function createNote(folderId, initialHtml) {
     const tag = data.settings.newNoteStart || 'h1';
     const html = initialHtml != null ? initialHtml : ('<' + tag + '><br></' + tag + '>');
-    const validFolder = (folderId && data.folders.some(f => f.id === folderId)) ? folderId : 'notes';
+    const validFolder = (folderId && folderById.has(folderId)) ? folderId : 'notes';
     requireOpenFolder(validFolder);
     const n = buildNoteFromHtml({
       id: uid(),
@@ -877,14 +1057,18 @@ const Store = (function () {
       modified: Date.now(),
     });
     data.notes.unshift(n);
+    noteById.set(n.id, n);
     saveDebounced();
     return n;
   }
 
   function isNoteEmpty(note) {
     if (!note || note.locked) return false;
-    const txt = (note.plain || '').trim();
-    return !txt && !note.hasAttachment;
+    if (note.hasAttachment) return false;
+    const txt = (note.plain != null ? note.plain : htmlToText(note.html || '')).trim();
+    if (txt) return false;
+    if (note.html && /<(?:img|table)\b|class="[^"]*\b(?:att-card|link-card)\b/i.test(note.html)) return false;
+    return true;
   }
 
   function trashNotes(ids) {
@@ -898,17 +1082,22 @@ const Store = (function () {
       }
     };
     const trashedSet = new Set();
+    const emptyToDrop = new Set();
     ids.forEach(id => {
       const n = getNote(id);
       if (!n) return;
       trashedSet.add(id);
       if (isNoteEmpty(n)) {
-        data.notes = data.notes.filter(x => x.id !== id);
+        emptyToDrop.add(id);
+        noteById.delete(id);
       } else {
         n.deletedAt = now;
         n.pinned = false;
       }
     });
+    if (emptyToDrop.size) {
+      data.notes = data.notes.filter(x => !emptyToDrop.has(x.id));
+    }
     cleanDesktopRefs(trashedSet);
     saveDebounced();
   }
@@ -918,10 +1107,13 @@ const Store = (function () {
     ids.forEach(id => {
       const n = getNote(id);
       if (!n) return;
-      if (toFolderId && !isFolderProtected(n.folderId) && isFolderProtected(toFolderId)) privacyRevision++;
+      if (toFolderId && !isFolderProtected(n.folderId) && isFolderProtected(toFolderId)) {
+        privacyRevision++;
+        mediaSyncDirty = true;
+      }
       n.deletedAt = null;
       if (toFolderId) n.folderId = toFolderId;
-      else if (!data.folders.some(f => f.id === n.folderId)) n.folderId = 'notes';
+      else if (!folderById.has(n.folderId)) n.folderId = 'notes';
     });
     saveDebounced();
     return true;
@@ -937,31 +1129,43 @@ const Store = (function () {
       data.settings.desktopNoteId = (data.settings.desktopStickyIds && data.settings.desktopStickyIds[0]) || null;
     }
     ids.forEach(id => {
+      noteById.delete(id);
       sessionHtml.delete(id);
       pendingEncryptedEdits.delete(id);
     });
+    mediaSyncDirty = true;
     saveDebounced();
   }
 
   function moveNotes(ids, folderId) {
     if (!getFolder(folderId) || isFolderSealed(folderId)) return false;
-    if (isFolderProtected(folderId) && ids.some(id => getNote(id) && !isFolderProtected(getNote(id).folderId))) privacyRevision++;
+    const targetProt = isFolderProtected(folderId);
+    let privacyCrossed = false;
     ids.forEach(id => {
       const n = getNote(id);
-      if (n) { n.folderId = folderId; n.deletedAt = null; }
+      if (!n) return;
+      const srcProt = isFolderProtected(n.folderId);
+      if (srcProt !== targetProt) {
+        mediaSyncDirty = true;
+        if (targetProt) privacyCrossed = true;
+      }
+      n.folderId = folderId;
+      n.deletedAt = null;
     });
+    if (privacyCrossed) privacyRevision++;
     saveDebounced();
     return true;
   }
 
-  function getNote(id) { return data.notes.find(n => n.id === id) || null; }
-  function getFolder(id) { return data.folders.find(f => f.id === id) || null; }
-  function getSmartFolder(id) { return data.smartFolders.find(f => f.id === id) || null; }
+  function getNote(id) { return noteById.get(id) || null; }
+  function getFolder(id) { return folderById.get(id) || null; }
+  function getSmartFolder(id) { return smartFolderById.get(id) || null; }
 
   function createFolder(name, parentId) {
     requireOpenFolder(parentId);
     const f = { id: 'f_' + uid(), name, parentId: parentId || null, system: false, sortBy: null, sortDir: null, collapsed: false };
     data.folders.push(f);
+    folderById.set(f.id, f);
     saveDebounced();
     return f;
   }
@@ -969,7 +1173,9 @@ const Store = (function () {
   function descendantFolderIds(folderId) {
     const out = [folderId];
     for (let i = 0; i < out.length; i++) {
-      data.folders.filter(f => f.parentId === out[i]).forEach(c => out.push(c.id));
+      for (const f of data.folders) {
+        if (f.parentId === out[i]) out.push(f.id);
+      }
     }
     return out;
   }
@@ -983,7 +1189,12 @@ const Store = (function () {
       const pf = getFolder(newParentId);
       if (!pf || pf.system) return false;
     }
-    if (!isFolderProtected(folderId) && isFolderProtected(newParentId)) privacyRevision++;
+    const srcProt = isFolderProtected(folderId);
+    const dstProt = isFolderProtected(newParentId);
+    if (srcProt !== dstProt) {
+      mediaSyncDirty = true;
+      if (dstProt) privacyRevision++;
+    }
     f.parentId = newParentId || null;
     saveDebounced();
     return true;
@@ -1002,6 +1213,8 @@ const Store = (function () {
       if (ids.has(n.folderId)) { n.deletedAt = n.deletedAt || now; n.folderId = trashFolder; n.pinned = false; }
     });
     data.folders = data.folders.filter(x => !ids.has(x.id));
+    ids.forEach(id => folderById.delete(id));
+    mediaSyncDirty = true;
     saveDebounced();
     return true;
   }
@@ -1064,11 +1277,13 @@ const Store = (function () {
     const idx = data.smartFolders.findIndex(x => x.id === sf.id);
     if (idx >= 0) data.smartFolders[idx] = sf;
     else data.smartFolders.push(sf);
+    smartFolderById.set(sf.id, sf);
     saveDebounced();
   }
 
   function deleteSmartFolder(id) {
     data.smartFolders = data.smartFolders.filter(x => x.id !== id);
+    smartFolderById.delete(id);
     saveDebounced();
   }
 
@@ -1129,6 +1344,7 @@ const Store = (function () {
 
   return {
     init,
+    setStorageAdapter(next) { if (next && typeof next.load === 'function' && typeof next.save === 'function') adapter = next; },
     get data() { return data; },
     get settings() { return data.settings; },
     get dataPath() { return dataPath; },
@@ -1162,6 +1378,7 @@ const Store = (function () {
     restoreNoteHistory,
     allAttachments,
     attachmentCount,
+    cleanupOrphanMedia,
     buildAttachmentCardHtml,
     importParsedNotes,
     // Lock APIs

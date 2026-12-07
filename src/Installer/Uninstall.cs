@@ -4,6 +4,7 @@ using System.Drawing;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -17,9 +18,20 @@ namespace MemoUninstaller
         public const string AppTitle = "备忘录";
         public const string RegAppKey = @"Software\KeleMemoApp";
         public const string RegUninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\KeleMemoApp";
+        const int WM_GRACEFUL_EXIT = 0x0400 + 102;
 
         [DllImport("user32.dll")]
         static extern bool SetProcessDPIAware();
+
+        [DllImport("user32.dll")]
+        static extern bool PostMessage(IntPtr hWnd, int Msg, IntPtr wParam, IntPtr lParam);
+
+        delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+        [DllImport("user32.dll")]
+        static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
         [STAThread]
         static int Main(string[] args)
@@ -70,22 +82,43 @@ namespace MemoUninstaller
             return "";
         }
 
-        static void PerformUninstall(string installDir, string dataDir, bool deleteData, bool silent)
+        static void CloseRunningApp(string mainExe)
         {
-            // 1. 关闭正在运行的备忘录主程序
-            string mainExe = Path.Combine(installDir, AppTitle + ".exe");
-            foreach (Process p in Process.GetProcesses())
+            Process[] procs = Process.GetProcesses();
+            foreach (Process p in procs)
             {
                 try
                 {
                     if (string.Equals(p.MainModule.FileName, mainExe, StringComparison.OrdinalIgnoreCase))
                     {
-                        p.Kill();
-                        p.WaitForExit(2000);
+                        uint pid = (uint)p.Id;
+                        EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
+                        {
+                            uint winPid;
+                            GetWindowThreadProcessId(hWnd, out winPid);
+                            if (winPid == pid) PostMessage(hWnd, WM_GRACEFUL_EXIT, IntPtr.Zero, IntPtr.Zero);
+                            return true;
+                        }, IntPtr.Zero);
+                        if (!p.WaitForExit(5000))
+                        {
+                            p.Kill();
+                            p.WaitForExit(2000);
+                        }
                     }
                 }
                 catch { }
+                finally
+                {
+                    try { p.Dispose(); } catch { }
+                }
             }
+        }
+
+        static void PerformUninstall(string installDir, string dataDir, bool deleteData, bool silent)
+        {
+            // 1. 先请求正在运行的备忘录优雅保存并退出，超时再终止
+            string mainExe = Path.Combine(installDir, AppTitle + ".exe");
+            CloseRunningApp(mainExe);
 
             // 2. 删除桌面和开始菜单快捷方式
             TryDeleteFile(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), AppTitle + ".lnk"));
@@ -105,7 +138,7 @@ namespace MemoUninstaller
             try { Registry.CurrentUser.DeleteSubKeyTree(RegUninstallKey, false); } catch { }
             try { Registry.CurrentUser.DeleteSubKeyTree(RegAppKey, false); } catch { }
 
-            // 6. 删除 app 子目录并异步清理自身与安装目录
+            // 6. 仅精准删除本应用的文件与 app 子目录；绝不对用户自定义安装目录执行递归 rmdir /s
             TryDeleteDir(Path.Combine(installDir, "app"));
             TryDeleteFile(mainExe);
 
@@ -114,18 +147,40 @@ namespace MemoUninstaller
                 MessageBox.Show("「备忘录」已成功从您的电脑卸载。", "卸载完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
 
-            if (IsSafeDirToDelete(installDir))
+            // 7. 通过独立临时脚本仅删除自身 Uninstall.exe，并仅当安装目录已完全为空时移除空目录（无 /s）
+            ScheduleSelfCleanup(Application.ExecutablePath, IsSafeDirToDelete(installDir) ? installDir : null);
+        }
+
+        static void ScheduleSelfCleanup(string selfExe, string emptyDirCandidate)
+        {
+            try
             {
-                try
+                string batPath = Path.Combine(Path.GetTempPath(), "memo_uninst_" + Guid.NewGuid().ToString("N") + ".cmd");
+                StringBuilder sb = new StringBuilder();
+                sb.AppendLine("@echo off");
+                sb.AppendLine("chcp 65001 > nul");
+                sb.AppendLine("ping 127.0.0.1 -n 2 > nul");
+                sb.Append("del /f /q ").Append(QuoteCmdPath(selfExe)).AppendLine(" > nul 2>&1");
+                if (!string.IsNullOrEmpty(emptyDirCandidate))
                 {
-                    ProcessStartInfo psi = new ProcessStartInfo("cmd.exe", "/c ping 127.0.0.1 -n 2 > nul & del /f /q \"" + Application.ExecutablePath + "\" > nul 2>&1 & rmdir /s /q \"" + installDir + "\" > nul 2>&1");
-                    psi.CreateNoWindow = true;
-                    psi.UseShellExecute = false;
-                    psi.WindowStyle = ProcessWindowStyle.Hidden;
-                    Process.Start(psi);
+                    // rmdir without /s only removes the directory if it is completely empty.
+                    sb.Append("rmdir ").Append(QuoteCmdPath(emptyDirCandidate)).AppendLine(" > nul 2>&1");
                 }
-                catch { }
+                sb.AppendLine("del /f /q \"%~f0\" > nul 2>&1");
+                File.WriteAllText(batPath, sb.ToString(), new UTF8Encoding(false));
+
+                ProcessStartInfo psi = new ProcessStartInfo("cmd.exe", "/c \"" + batPath + "\"");
+                psi.CreateNoWindow = true;
+                psi.UseShellExecute = false;
+                psi.WindowStyle = ProcessWindowStyle.Hidden;
+                Process.Start(psi);
             }
+            catch { }
+        }
+
+        static string QuoteCmdPath(string path)
+        {
+            return "\"" + (path ?? "").Replace("\"", "").Replace("%", "%%") + "\"";
         }
 
         static bool IsSafeDirToDelete(string dir)
@@ -140,7 +195,10 @@ namespace MemoUninstaller
                     Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
                     Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
                     Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
+                    Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                    Environment.GetFolderPath(Environment.SpecialFolder.Windows)
                 };
                 foreach (string pd in protectedDirs)
                 {

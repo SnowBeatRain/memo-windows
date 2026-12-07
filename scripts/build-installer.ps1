@@ -7,12 +7,14 @@ $repoRoot  = Split-Path -Parent $scriptDir
 & powershell -ExecutionPolicy Bypass -File (Join-Path $scriptDir 'ensure-deps.ps1')
 if ($LASTEXITCODE -ne 0) { throw "Dependency setup failed" }
 
-$appName = -join [char[]](0x5907, 0x5FD8, 0x5F55)
+. (Join-Path $scriptDir 'compile-common.ps1')
+
+$appName = Get-AppName
 $semVer  = (Get-Content (Join-Path $repoRoot 'VERSION') -Raw).Trim()
 $verCs   = Join-Path $repoRoot 'vendor\AppVersion.g.cs'
 $wvDir   = Join-Path $repoRoot 'vendor\webview2'
 $icoPath = Join-Path $repoRoot 'vendor\memo.ico'
-$csc     = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+$csc     = Get-CscPath
 
 $distDir  = Join-Path $repoRoot 'dist'
 $stageDir = Join-Path $distDir '_stage'
@@ -21,39 +23,15 @@ $stageApp = Join-Path $stageDir 'app'
 if (Test-Path $stageDir) { Remove-Item $stageDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $stageApp | Out-Null
 
-# 1. Stage WebView2 runtime libraries & WebUI
-$wvCore = Join-Path $wvDir 'Microsoft.Web.WebView2.Core.dll'
-$wvWin  = Join-Path $wvDir 'Microsoft.Web.WebView2.WinForms.dll'
-$wvLoad = Join-Path $wvDir 'WebView2Loader.dll'
-
-Copy-Item $wvCore -Destination $stageApp -Force
-Copy-Item $wvWin  -Destination $stageApp -Force
-Copy-Item $wvLoad -Destination $stageApp -Force
-Copy-Item (Join-Path $repoRoot 'src\WebUI') -Destination (Join-Path $stageApp 'ui') -Recurse -Force
+# 1. Stage WebView2 runtime libraries & whitelisted WebUI
+Copy-Item (Join-Path $wvDir 'Microsoft.Web.WebView2.Core.dll') -Destination $stageApp -Force
+Copy-Item (Join-Path $wvDir 'Microsoft.Web.WebView2.WinForms.dll') -Destination $stageApp -Force
+Copy-Item (Join-Path $wvDir 'WebView2Loader.dll') -Destination $stageApp -Force
+Copy-WebUI $repoRoot (Join-Path $stageApp 'ui')
 
 # 2. Compile main app executable
 $stageMainExe = Join-Path $stageDir ($appName + '.exe')
-$mainArgs = @(
-    '/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/codepage:65001',
-    "/win32icon:$icoPath",
-    "/out:$stageMainExe",
-    "/r:$wvCore",
-    "/r:$wvWin",
-    '/r:System.Windows.Forms.dll',
-    '/r:System.Drawing.dll',
-    '/r:System.Core.dll',
-    '/r:System.Net.dll',
-    '/r:System.IO.Compression.dll',
-    '/r:System.IO.Compression.FileSystem.dll',
-    '/r:System.Web.Extensions.dll',
-    $verCs,
-    (Join-Path $repoRoot 'src\App\ReleaseUpdate.cs'),
-    (Join-Path $repoRoot 'src\App\FolderMediaFiles.cs'),
-    (Join-Path $repoRoot 'src\App\DesktopNoteForm.cs'),
-    (Join-Path $repoRoot 'src\App\Program.cs')
-)
-& $csc @mainArgs
-if ($LASTEXITCODE -ne 0) { throw "Main app compile failed with exit code $LASTEXITCODE" }
+Invoke-CompileMainApp $repoRoot $stageMainExe
 
 # 3. Compile Uninstall.exe
 $uninstExe = Join-Path $stageDir 'Uninstall.exe'

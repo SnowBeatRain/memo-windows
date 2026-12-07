@@ -49,7 +49,7 @@ const ICON_PATHS = {
   gallery: '<rect x="3.5" y="3.5" width="7.5" height="7.5" rx="2"/><rect x="13" y="3.5" width="7.5" height="7.5" rx="2"/><rect x="3.5" y="13" width="7.5" height="7.5" rx="2"/><rect x="13" y="13" width="7.5" height="7.5" rx="2"/>',
   trash: '<path d="M4 6.5h16M9.5 6.5V4.5h5v2M6.2 6.5l.9 13a1.5 1.5 0 0 0 1.5 1.4h6.8a1.5 1.5 0 0 0 1.5-1.4l.9-13M10 10.5v6.5M14 10.5v6.5"/>',
   compose: '<path d="M11.5 4H6.5A2.5 2.5 0 0 0 4 6.5v11A2.5 2.5 0 0 0 6.5 20h11a2.5 2.5 0 0 0 2.5-2.5v-5"/><path d="M17.6 3.6a2 2 0 0 1 2.8 2.8L12.3 14.5 8.8 15.3l.8-3.5z"/>',
-  format: '<text x="1.5" y="18" font-size="15.5" font-weight="600" fill="currentColor" stroke="none" font-family="Segoe UI, sans-serif">Aa</text>',
+  format: '<text x="12" y="17.2" text-anchor="middle" font-size="14.5" font-weight="650" fill="currentColor" stroke="none" font-family="-apple-system, Segoe UI, sans-serif">Aa</text>',
   checklist: '<circle cx="5.5" cy="7" r="2.6"/><path d="M4.3 7l.9.9 1.6-1.8"/><circle cx="5.5" cy="17" r="2.6"/><path d="M11 7h10M11 17h10"/>',
   table: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 9.5h18M3 14.8h18M9 4v16M15 4v16"/>',
   image: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><circle cx="8.5" cy="10" r="1.6"/><path d="M21 15.5l-4.8-4.8L7 19"/>',
@@ -150,12 +150,23 @@ function dateGroup(ts) {
   return { key: 'y' + d.getFullYear(), label: d.getFullYear() + '年' };
 }
 
-/* ---------------- 文本提取 ---------------- */
+/* ---------------- 文本提取与高性能 DOM 序列化 ---------------- */
 const BLOCK_TAGS = new Set(['DIV', 'P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'BLOCKQUOTE', 'TR', 'PRE', 'UL', 'OL', 'TABLE', 'HR']);
+const VOID_HTML_TAGS = new Set(['BR', 'HR', 'IMG', 'INPUT', 'WBR']);
+const MEDIA_NAME_RE = /^(?:sketch_)?\d{8}_\d{6}_[0-9a-f]{8}\.[a-z0-9]+$/i;
+const MEDIA_REF_GLOBAL_RE = /(?:https:\/\/media\.memo\/|\bdata-file\s*=\s*["'])((?:sketch_)?\d{8}_\d{6}_[0-9a-f]{8}\.[a-z0-9]+)(?=["'\s<>)?#]|$)/gi;
 
-function htmlToText(html) {
-  const t = document.createElement('template');
-  t.innerHTML = html || '';
+function extractMediaNamesFromHtml(html, targetSet) {
+  const out = targetSet || new Set();
+  if (!html) return out;
+  MEDIA_REF_GLOBAL_RE.lastIndex = 0;
+  let match;
+  while ((match = MEDIA_REF_GLOBAL_RE.exec(html))) out.add(match[1].toLowerCase());
+  return out;
+}
+
+function domToText(root) {
+  if (!root) return '';
   let out = '';
   (function walk(n) {
     for (let c = n.firstChild; c; c = c.nextSibling) {
@@ -164,6 +175,7 @@ function htmlToText(html) {
       const tag = c.tagName;
       if (tag === 'BR') { out += '\n'; continue; }
       if (tag === 'IMG') continue;
+      if (c.classList && c.classList.contains('sec-fold-gutter')) continue;
       if (c.classList && c.classList.contains('att-card')) {
         out += '\n[附件: ' + (c.getAttribute('data-name') || '文件') + ']\n';
         continue;
@@ -179,8 +191,84 @@ function htmlToText(html) {
       if (tag === 'TD' || tag === 'TH') out += '\t';
       if (block && !out.endsWith('\n')) out += '\n';
     }
-  })(t.content);
+  })(root);
   return out.replace(/\u00a0/g, ' ').replace(/\u200b/g, '');
+}
+
+function htmlToText(html) {
+  const t = document.createElement('template');
+  t.innerHTML = html || '';
+  return domToText(t.content);
+}
+
+// Non-cloning clean HTML serializer: avoids cloning heavy DOM subtrees (like embedded PDF iframes) on every keystroke.
+function serializeCleanHtml(root, opts) {
+  if (!root) return '';
+  const wrapBare = !!(opts && opts.wrapBareTopNodes);
+  const TOP_BLOCK_RE = /^(DIV|P|H[1-6]|UL|OL|BLOCKQUOTE|TABLE|HR|PRE)$/;
+
+  function escAttrVal(v) {
+    return String(v).replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+  }
+  function escTextNode(v) {
+    return String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+  function serializeNode(node) {
+    if (node.nodeType === 3) return escTextNode(node.nodeValue || '');
+    if (node.nodeType !== 1) return '';
+    const cl = node.classList;
+    if (cl && cl.contains('sec-fold-gutter')) return '';
+    const tag = node.tagName;
+    if (tag === 'SPAN' && cl && cl.contains('find-hit')) {
+      let inner = '';
+      for (let c = node.firstChild; c; c = c.nextSibling) inner += serializeNode(c);
+      return inner;
+    }
+    const isRichCard = cl && (cl.contains('att-card') || cl.contains('link-card'));
+    const lowerTag = tag.toLowerCase();
+    let attrs = '';
+    const rawAttrs = node.attributes ? Array.from(node.attributes) : [];
+    for (let i = 0; i < rawAttrs.length; i++) {
+      const name = rawAttrs[i].name;
+      let val = rawAttrs[i].value;
+      if (name === 'class') {
+        const cleaned = val.split(/\s+/).filter(c => c && c !== 'sec-hidden' && !(tag === 'IMG' && c === 'sel')).join(' ');
+        if (!cleaned) continue;
+        val = cleaned;
+      }
+      attrs += ' ' + name + '="' + escAttrVal(val) + '"';
+    }
+    if (isRichCard && !node.hasAttribute('contenteditable')) {
+      attrs += ' contenteditable="false"';
+    }
+    if (VOID_HTML_TAGS.has(tag)) return '<' + lowerTag + attrs + '>';
+    if (isRichCard) return '<' + lowerTag + attrs + '></' + lowerTag + '>';
+    let inner = '';
+    for (let c = node.firstChild; c; c = c.nextSibling) inner += serializeNode(c);
+    return '<' + lowerTag + attrs + '>' + inner + '</' + lowerTag + '>';
+  }
+
+  if (!wrapBare) {
+    let out = '';
+    for (let c = root.firstChild; c; c = c.nextSibling) out += serializeNode(c);
+    return out;
+  }
+
+  let out = '';
+  let bareBuf = '';
+  const flushBare = () => {
+    if (bareBuf) { out += '<div>' + bareBuf + '</div>'; bareBuf = ''; }
+  };
+  for (let c = root.firstChild; c; c = c.nextSibling) {
+    if (c.nodeType === 1 && TOP_BLOCK_RE.test(c.tagName)) {
+      flushBare();
+      out += serializeNode(c);
+    } else {
+      bareBuf += serializeNode(c);
+    }
+  }
+  flushBare();
+  return out;
 }
 
 function titleAndPreview(text) {
@@ -238,11 +326,12 @@ function sanitizeHtml(html) {
       else if (tag === 'BR') { parent.appendChild(document.createElement('br')); continue; }
       else if (tag === 'HR') { parent.appendChild(document.createElement('hr')); continue; }
       else if (tag === 'IMG') {
-        const src = c.getAttribute('src') || '';
-        if (/^(https?:|data:image\/)/i.test(src)) {
+        const src = (c.getAttribute('src') || '').trim();
+        if (/^(?:https?:\/\/|data:image\/(?:png|jpe?g|gif|webp|bmp);base64,)/i.test(src)) {
           const im = document.createElement('img');
           im.setAttribute('src', src);
-          if (c.getAttribute('data-file')) im.setAttribute('data-file', c.getAttribute('data-file'));
+          const df = c.getAttribute('data-file');
+          if (df && MEDIA_NAME_RE.test(df)) im.setAttribute('data-file', df);
           parent.appendChild(im);
         }
         continue;
@@ -354,8 +443,8 @@ function htmlToMarkdown(html) {
 
 function mdInline(s) {
   s = esc(s);
-  s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (m, alt, src) => /^https?:/.test(src) ? '<img src="' + src + '">' : m);
-  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, txt, href) => /^(https?:|mailto:)/.test(href) ? '<a href="' + href + '">' + txt + '</a>' : txt);
+  s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (m, alt, src) => /^https?:\/\//i.test(src) ? '<img src="' + src + '">' : m);
+  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, txt, href) => /^(https?:|mailto:)/i.test(href) ? '<a href="' + href + '">' + txt + '</a>' : txt);
   s = s.replace(/\*\*(.+?)\*\*|__(.+?)__/g, (m, a, b) => '<b>' + (a || b) + '</b>');
   s = s.replace(/(^|[^*])\*([^*\s][^*]*?)\*/g, '$1<i>$2</i>');
   s = s.replace(/(^|\W)_([^_\s][^_]*?)_(?=\W|$)/g, '$1<i>$2</i>');
@@ -751,7 +840,10 @@ const UI = (function () {
           }
           return;
         }
-        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(opts.cancelValue !== undefined ? opts.cancelValue : null); }
+        if (e.key === 'Escape') {
+          if (typeof MediaViewer !== 'undefined' && MediaViewer.isOpen()) return;
+          e.preventDefault(); e.stopPropagation(); finish(opts.cancelValue !== undefined ? opts.cancelValue : null);
+        }
         else if (e.key === 'Enter' && !e.shiftKey && e.target.matches('input:not([type=radio]):not([type=checkbox])') && !e.isComposing) {
           const p = (opts.buttons || []).find(b => b.primary);
           if (p) { e.preventDefault(); e.stopPropagation(); finish(typeof p.value === 'function' ? p.value() : p.value); }
@@ -785,13 +877,22 @@ const UI = (function () {
 
   function toast(msg, ms) {
     const t = $('#toast');
+    clearTimeout(t._tm);
+    clearTimeout(t._hideTm);
     t.textContent = msg; t.hidden = false;
     t.classList.remove('show'); void t.offsetWidth; t.classList.add('show');
-    clearTimeout(t._tm);
-    t._tm = setTimeout(() => { t.classList.remove('show'); setTimeout(() => t.hidden = true, 200); }, ms || 1800);
+    t._tm = setTimeout(() => {
+      t.classList.remove('show');
+      t._hideTm = setTimeout(() => { t.hidden = true; }, 200);
+    }, ms || 1800);
   }
 
   // 悬停提示
+  function hideTooltip() {
+    clearTimeout(tipTimer);
+    const tip = $('#tooltip');
+    if (tip) tip.hidden = true;
+  }
   document.addEventListener('mouseover', (e) => {
     const el = e.target.closest && e.target.closest('[data-tip]');
     const tip = $('#tooltip');
@@ -805,11 +906,13 @@ const UI = (function () {
       let left = r.left + r.width / 2 - tr.width / 2;
       left = Math.max(6, Math.min(left, window.innerWidth - tr.width - 6));
       let top = r.bottom + 6;
-      if (top + tr.height > window.innerHeight - 4) top = r.top - tr.height - 6;
+      if (top + tr.height > window.innerHeight - 4) top = Math.max(4, r.top - tr.height - 6);
       tip.style.left = left + 'px'; tip.style.top = top + 'px';
     }, 550);
   });
-  document.addEventListener('mousedown', () => { clearTimeout(tipTimer); $('#tooltip').hidden = true; }, true);
+  document.addEventListener('mouseleave', hideTooltip);
+  window.addEventListener('blur', hideTooltip);
+  document.addEventListener('mousedown', hideTooltip, true);
 
   return { menu, menuFor, popover, closeMenus, isMenuOpen, modal, confirm, prompt, toast };
 })();

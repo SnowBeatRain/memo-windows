@@ -2,6 +2,23 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.0.11] - 2026-12-08
+
+### Architecture, Security & Reliability
+- Refactored the monolithic C# WinForms host and WebUI scripts into focused modules (`MainForm`, `StoreRepository`, `MediaServer`, `UrlMetadataFetcher`, `AppleNotesImporter`, `QuickNoteForm`, `TrayMenuRenderer`; `rich-core`, `editor-find`, `editor-sketch`, `media-viewer`, `desktop-sticky-sync`, `attachments-view`, `app-export`, `settings-modal`) while preserving 100% backward compatibility with existing `store.json`, `.memoenc`, and update handoffs.
+- Hardened desktop security and durability: strict CSP, SSRF-protected URL metadata fetching with GBK/GB18030 decoding, Zip Slip & Zip Bomb caps on Apple Notes imports, durable `Flush(true)` atomic saves, safe uninstall without recursive directory deletion, graceful shutdown handshakes (`WM_GRACEFULEXIT`), pinned & SHA-256-verified WebView2 SDK, 600k PBKDF2 + v2 AAD encryption (with legacy 120k/no-AAD decryption support), and immediate secure backup rotation on note lock.
+- Added automated JS unit tests, C# host security/I/O tests, Playwright E2E regression tests, and GitHub Actions CI test gates.
+
+### Media Viewer, Attachments & Native Clipboard
+- Added a unified Image Lightbox (wheel zoom, pan, rotate, `←`/`→` gallery navigation, `Ctrl+C` copy, Save As, and broken-image fallback) across the main editor, Attachments Browser, version history, and Desktop Sticky Notes, plus a floating image action bar and keyboard shortcuts (`Space` / `Ctrl+C` / `Delete`).
+- Added Windows native dual-format clipboard image copy (`PNG` stream preserving transparency + white-composited `CF_BITMAP`) supporting both plain and encrypted `.memoenc` images.
+- Added in-app Attachment Quick Look supporting large-window PDF viewing, `Range 206` audio/video playback, inline audio cards, CSV/TSV table preview, formatted JSON, and line-numbered text/code preview (UTF-8 / GB18030 auto-detection, 512 KB cap, zero plaintext temp files for encrypted folders), along with semantic color badges and Save As export.
+
+### Editor, Sticky Notes, Settings UI & Performance
+- Replaced permanent 140ms sticky polling with Win32 `SetWinEventHook`, eliminated expand/collapse flicker, added `WM_DPICHANGED` scaling, WebView2 `ProcessFailed` recovery, dynamic edge tooltips, clipboard image paste, optimistic title sync, and full keyboard navigation in the sticky note switcher drawer.
+- Optimized large-document typing and library scalability: 120ms coalesced typing sync, O(1) `Map` indexes, `vaultCipherCache` incremental encryption, `RichCore` selection/math fast-paths, `IntersectionObserver` batched attachment rendering, and one-click orphan media cleanup in Settings.
+- Polished rich-text visuals and Settings UI: seamlessly fused multi-line `.mono` code blocks, refined blockquotes, table headers, `#tag` chips, flicker-free `Aa` format popover toggles, Apple HIG semantic gradient settings icons, grouped card elevation, and smooth switch animations.
+
 ## [0.0.10] - 2026-12-07
 
 - Changed Desktop Sticky Notes to expand only when you actively click the edge handle (or enable Pin on Top), removing automatic expansion on desktop focus (`Win+D`) or pointer hover.

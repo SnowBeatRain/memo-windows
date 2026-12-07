@@ -17,6 +17,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup Node.js for WebUI unit tests
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run WebUI unit tests
+        shell: powershell
+        run: |
+          node --test tests/webui-unit.test.mjs
+
+      - name: Run C# host security & IO tests
+        shell: powershell
+        run: |
+          powershell -ExecutionPolicy Bypass -File .\tests\run-host-tests.ps1
+
       - name: Build Setup.exe and Portable.zip
         shell: powershell
         run: |

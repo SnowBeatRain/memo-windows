@@ -26,6 +26,7 @@ namespace MemoInstaller
         public const string AppVersion = BuildVersion.Current;
         public const string RegAppKey = @"Software\KeleMemoApp";
         public const string RegUninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\KeleMemoApp";
+        public const int WM_GRACEFUL_EXIT = 0x0400 + 102;
 
         [DllImport("user32.dll")]
         static extern bool SetProcessDPIAware();
@@ -142,6 +143,15 @@ namespace MemoInstaller
 
     static class InstallEngine
     {
+        [DllImport("user32.dll")]
+        static extern bool PostMessage(IntPtr hWnd, int Msg, IntPtr wParam, IntPtr lParam);
+
+        delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+        [DllImport("user32.dll")]
+        static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+        [DllImport("user32.dll")]
+        static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
         public static bool IsWebView2Installed()
         {
             string[] keys = new string[]
@@ -175,15 +185,60 @@ namespace MemoInstaller
         {
             if (IsWebView2Installed()) return;
             if (report != null) report(10, "正在下载 Microsoft Edge WebView2 运行时组件…");
-            string tmpExe = Path.Combine(Path.GetTempPath(), "MicrosoftEdgeWebview2Setup.exe");
-            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
-            using (WebClient wc = new WebClient())
+            string tmpExe = Path.Combine(Path.GetTempPath(), "MicrosoftEdgeWebview2Setup_" + Guid.NewGuid().ToString("N") + ".exe");
+            ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+            try
             {
-                wc.DownloadFile("https://go.microsoft.com/fwlink/p/?LinkId=2124703", tmpExe);
+                using (WebClient wc = new WebClient())
+                {
+                    wc.DownloadFile("https://go.microsoft.com/fwlink/p/?LinkId=2124703", tmpExe);
+                }
+                if (report != null) report(20, "正在安装 WebView2 运行时组件…");
+                using (Process p = Process.Start(new ProcessStartInfo(tmpExe, "/silent /install") { UseShellExecute = true }))
+                {
+                    if (p != null) p.WaitForExit();
+                }
+                if (!IsWebView2Installed())
+                {
+                    throw new IOException("Microsoft Edge WebView2 运行时安装未完成，请手动安装后重试。");
+                }
             }
-            if (report != null) report(20, "正在安装 WebView2 运行时组件…");
-            Process p = Process.Start(new ProcessStartInfo(tmpExe, "/silent /install") { UseShellExecute = true });
-            if (p != null) p.WaitForExit();
+            finally
+            {
+                try { if (File.Exists(tmpExe)) File.Delete(tmpExe); } catch { }
+            }
+        }
+
+        static void CloseRunningInstance(string targetExe)
+        {
+            Process[] all = Process.GetProcesses();
+            foreach (Process proc in all)
+            {
+                try
+                {
+                    if (string.Equals(proc.MainModule.FileName, targetExe, StringComparison.OrdinalIgnoreCase))
+                    {
+                        uint pid = (uint)proc.Id;
+                        EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
+                        {
+                            uint winPid;
+                            GetWindowThreadProcessId(hWnd, out winPid);
+                            if (winPid == pid) PostMessage(hWnd, Program.WM_GRACEFUL_EXIT, IntPtr.Zero, IntPtr.Zero);
+                            return true;
+                        }, IntPtr.Zero);
+                        if (!proc.WaitForExit(5000))
+                        {
+                            proc.Kill();
+                            proc.WaitForExit(2000);
+                        }
+                    }
+                }
+                catch { }
+                finally
+                {
+                    try { proc.Dispose(); } catch { }
+                }
+            }
         }
 
         public static string NormalizePath(string p)
@@ -379,23 +434,13 @@ namespace MemoInstaller
             Directory.CreateDirectory(dataDir);
             Directory.CreateDirectory(Path.Combine(dataDir, "media"));
 
-            // 关闭旧进程以释放文件占用
+            // 先请求旧进程优雅保存退出，超时再结束以释放文件占用
             string targetExe = Path.Combine(installDir, Program.AppTitle + ".exe");
-            foreach (Process proc in Process.GetProcesses())
-            {
-                try
-                {
-                    if (string.Equals(proc.MainModule.FileName, targetExe, StringComparison.OrdinalIgnoreCase))
-                    {
-                        proc.Kill();
-                        proc.WaitForExit(2000);
-                    }
-                }
-                catch { }
-            }
+            CloseRunningInstance(targetExe);
 
             // 解压内嵌 payload.zip
             if (report != null) report(55, "正在释放程序文件…");
+            string installPrefix = installDir.EndsWith("\\", StringComparison.Ordinal) ? installDir : (installDir + "\\");
             using (Stream resStream = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"))
             {
                 if (resStream == null) throw new Exception("安装包内部资源缺失 (payload.zip)");
@@ -407,7 +452,7 @@ namespace MemoInstaller
                     {
                         idx++;
                         string fullDest = Path.GetFullPath(Path.Combine(installDir, entry.FullName));
-                        if (!fullDest.StartsWith(installDir, StringComparison.OrdinalIgnoreCase)) continue;
+                        if (!fullDest.StartsWith(installPrefix, StringComparison.OrdinalIgnoreCase)) continue;
 
                         if (string.IsNullOrEmpty(entry.Name))
                         {
@@ -481,15 +526,25 @@ namespace MemoInstaller
 
         static void CreateShortcut(string lnkPath, string targetExe, string workDir, string desc)
         {
-            Type shellType = Type.GetTypeFromProgID("WScript.Shell");
-            object shell = Activator.CreateInstance(shellType);
-            object sc = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { lnkPath });
-            Type scType = sc.GetType();
-            scType.InvokeMember("TargetPath", BindingFlags.SetProperty, null, sc, new object[] { targetExe });
-            scType.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, sc, new object[] { workDir });
-            scType.InvokeMember("IconLocation", BindingFlags.SetProperty, null, sc, new object[] { targetExe + ",0" });
-            scType.InvokeMember("Description", BindingFlags.SetProperty, null, sc, new object[] { desc });
-            scType.InvokeMember("Save", BindingFlags.InvokeMethod, null, sc, null);
+            object shell = null;
+            object sc = null;
+            try
+            {
+                Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+                shell = Activator.CreateInstance(shellType);
+                sc = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { lnkPath });
+                Type scType = sc.GetType();
+                scType.InvokeMember("TargetPath", BindingFlags.SetProperty, null, sc, new object[] { targetExe });
+                scType.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, sc, new object[] { workDir });
+                scType.InvokeMember("IconLocation", BindingFlags.SetProperty, null, sc, new object[] { targetExe + ",0" });
+                scType.InvokeMember("Description", BindingFlags.SetProperty, null, sc, new object[] { desc });
+                scType.InvokeMember("Save", BindingFlags.InvokeMethod, null, sc, null);
+            }
+            finally
+            {
+                if (sc != null && Marshal.IsComObject(sc)) try { Marshal.ReleaseComObject(sc); } catch { }
+                if (shell != null && Marshal.IsComObject(shell)) try { Marshal.ReleaseComObject(shell); } catch { }
+            }
         }
     }
 
@@ -786,8 +841,8 @@ namespace MemoInstaller
             try
             {
                 StringBuilder sb = new StringBuilder("/S");
-                sb.Append(" \"/INSTALLDIR=").Append(o.InstallDir).Append("\"");
-                sb.Append(" \"/DATADIR=").Append(o.DataDir).Append("\"");
+                sb.Append(" \"/INSTALLDIR=").Append(Path.Combine(InstallEngine.NormalizePath(o.InstallDir), ".")).Append("\"");
+                sb.Append(" \"/DATADIR=").Append(Path.Combine(InstallEngine.NormalizePath(o.DataDir), ".")).Append("\"");
                 if (!o.DesktopShortcut) sb.Append(" /NODESKTOP");
                 if (!o.StartMenuShortcut) sb.Append(" /NOSTARTMENU");
                 if (!o.LaunchAfter) sb.Append(" /NOLAUNCH");
