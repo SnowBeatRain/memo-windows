@@ -27,10 +27,7 @@ namespace MemoV2
     {
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
-        [DllImport("user32.dll")] static extern IntPtr GetShellWindow();
-        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint process);
-        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-        static extern int GetClassName(IntPtr hwnd, StringBuilder buffer, int length);
+        [DllImport("user32.dll")] static extern bool IsChild(IntPtr parent, IntPtr child);
         [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
         [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
         [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int cmd);
@@ -64,13 +61,12 @@ namespace MemoV2
         readonly Timer dragTimer = new Timer { Interval = 10 };
         readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
 
-        bool desktop, peeking, pinnedOnTop, right = true, waitForLeave, manualCollapsed, dark, pageReady;
+        bool expanded, pinnedOnTop, right = true, dark, pageReady;
         bool webDrag, webResize, edgeHovered;
         string resizeDir = "";
         string stateMessage;
         string themeColor = "butter";
         int todoPending = 0;
-        int pointerTicks;
         string monitor = "";
         double fraction = .22;
         bool hasPos;
@@ -129,10 +125,11 @@ namespace MemoV2
             edge.MouseLeave += delegate { edgeHovered = false; edge.Invalidate(); };
             edge.Click += delegate {
                 if (moved) return;
-                manualCollapsed = false;
-                SetView(desktop, true);
+                IntPtr fg = GetForegroundWindow();
+                if (!IsOwnWindow(fg)) returnFocus = fg;
+                SetExpanded(true, true);
             };
-            tips.SetToolTip(edge, "悬停或点击展开便利贴 · 拖动可调整位置");
+            tips.SetToolTip(edge, "点击展开便利贴 · 拖动可调整位置");
             BindEdgeDrag(edge);
 
             // The card is a web page so it shares the main window's styles and rich editing.
@@ -231,10 +228,16 @@ namespace MemoV2
             }
         }
 
+        bool IsOwnWindow(IntPtr hwnd)
+        {
+            return hwnd != IntPtr.Zero && (hwnd == Handle || IsChild(Handle, hwnd));
+        }
+
         void ActivateForm()
         {
             if (!IsHandleCreated || IsDisposed) return;
             SetForegroundWindow(Handle);
+            lastForeground = GetForegroundWindow();
         }
 
         void Post(string message)
@@ -251,8 +254,7 @@ namespace MemoV2
         {
             Post(json.Serialize(new Dictionary<string, object> {
                 { "type", "viewState" },
-                { "desktop", desktop },
-                { "peeking", peeking },
+                { "expanded", expanded },
                 { "pinned", pinnedOnTop }
             }));
         }
@@ -273,7 +275,7 @@ namespace MemoV2
             if (pinned != pinnedOnTop)
             {
                 pinnedOnTop = pinned;
-                if (!pinnedOnTop && !desktop && Bounds.Contains(Cursor.Position)) peeking = true;
+                if (pinnedOnTop) expanded = true;
                 Arrange();
                 PostViewState();
             }
@@ -497,73 +499,51 @@ namespace MemoV2
                 cardHeight = Math.Max(MinHeight, Math.Min(MaxHeight, layout.Height > 0 ? layout.Height : DefaultHeight));
             }
             pinnedOnTop = pinned;
+            expanded = pinned;
             lastForeground = GetForegroundWindow();
-            returnFocus = lastForeground;
-            desktop = IsDesktopWindow(lastForeground);
-            peeking = false;
+            if (!IsOwnWindow(lastForeground)) returnFocus = lastForeground;
             Arrange();
             if (!Visible) Show();
             desktopTimer.Start();
             PostViewState();
         }
 
-        static bool IsDesktopWindow(IntPtr hwnd)
-        {
-            if (hwnd == IntPtr.Zero) return false;
-            IntPtr shell = GetShellWindow();
-            if (hwnd == shell) return true;
-            StringBuilder name = new StringBuilder(64);
-            GetClassName(hwnd, name, name.Capacity);
-            string cls = name.ToString();
-            if (cls != "WorkerW" && cls != "Progman") return false;
-            uint owner, explorer;
-            GetWindowThreadProcessId(hwnd, out owner);
-            GetWindowThreadProcessId(shell, out explorer);
-            return owner != 0 && owner == explorer;
-        }
-
         void FollowDesktop()
         {
+            if (dragSource != null || webDrag || webResize) return;
             IntPtr fg = GetForegroundWindow();
-            if (fg == IntPtr.Zero || dragSource != null || webDrag || webResize) return;
-            if (fg != lastForeground)
+            if (fg != IntPtr.Zero && fg != lastForeground)
             {
                 lastForeground = fg;
-                if (fg != Handle)
+                if (!IsOwnWindow(fg))
                 {
                     returnFocus = fg;
-                    bool onDesk = IsDesktopWindow(fg);
-                    if (!onDesk) manualCollapsed = false;
-                    SetView(onDesk && !manualCollapsed, false);
+                    if (expanded && !pinnedOnTop) SetExpanded(false, false);
                 }
             }
-            if (fg == Handle) return; // The editor retains focus while typing, including during IME composition.
             if (IsIconic(Handle) || !IsWindowVisible(Handle))
             {
                 ShowWindow(Handle, 4); // SW_SHOWNOACTIVATE restores the sticky after Show Desktop.
                 Arrange();
             }
-            if (desktop || pinnedOnTop) return;
-            bool inside = Bounds.Contains(Cursor.Position);
-            if (!inside) waitForLeave = false;
-            if (inside == peeking || waitForLeave || MouseButtons != MouseButtons.None)
-            {
-                pointerTicks = 0;
-                return;
-            }
-            if (++pointerTicks >= (peeking ? 3 : 2)) SetView(false, !peeking);
         }
 
-        void SetView(bool onDesktop, bool preview)
+        void SetExpanded(bool open, bool activate)
         {
-            pointerTicks = 0;
-            if (desktop == onDesktop && peeking == preview) return;
-            desktop = onDesktop;
-            peeking = preview;
+            if (expanded == open)
+            {
+                if (open && activate) ActivateForm();
+                return;
+            }
+            expanded = open;
             Arrange();
             PostViewState();
-            if (IsHandleCreated && (desktop || pinnedOnTop))
-                SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0013); // NOMOVE | NOSIZE | NOACTIVATE
+            if ((expanded || pinnedOnTop) && IsHandleCreated)
+            {
+                SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0,
+                    activate ? (uint)0x0003 : (uint)0x0013); // NOMOVE | NOSIZE
+                if (activate) ActivateForm();
+            }
         }
 
         Screen ActiveScreen()
@@ -573,7 +553,7 @@ namespace MemoV2
 
         void Arrange()
         {
-            bool showCard = desktop || peeking || pinnedOnTop;
+            bool showCard = expanded || pinnedOnTop;
             Padding = showCard ? new Padding(1) : Padding.Empty;
             card.Visible = showCard;
             edge.Visible = !showCard;
@@ -593,13 +573,7 @@ namespace MemoV2
             int w = Math.Min(area.Width, S(cardWidth));
             int h = Math.Min(area.Height, S(cardHeight));
             int x, y;
-            if (peeking && !desktop && !pinnedOnTop)
-            {
-                // Keep peek attached directly to the screen edge so moving the mouse inward stays inside Bounds.
-                x = right ? area.Right - w : area.Left;
-                y = area.Top + (int)Math.Round(fraction * Math.Max(0, area.Height - h));
-            }
-            else if (hasPos)
+            if (hasPos)
             {
                 x = area.Left + (int)Math.Round(xRatio * Math.Max(0, area.Width - w));
                 y = area.Top + (int)Math.Round(yRatio * Math.Max(0, area.Height - h));
@@ -785,26 +759,15 @@ namespace MemoV2
 
         void Dismiss(bool forceCollapse)
         {
-            waitForLeave = true;
             if (forceCollapse && pinnedOnTop)
             {
                 pinnedOnTop = false;
                 pageAction(new Dictionary<string, object> { { "type", "togglePinOnTop" }, { "pinned", false } });
             }
-            if (forceCollapse)
-            {
-                manualCollapsed = IsDesktopWindow(returnFocus) || desktop;
-                desktop = false;
-                peeking = false;
-                Arrange();
-                PostViewState();
-            }
-            else
-            {
-                SetView(IsDesktopWindow(returnFocus) && !manualCollapsed, false);
-            }
-            if (GetForegroundWindow() == Handle && IsWindowVisible(returnFocus) && !IsIconic(returnFocus))
+            SetExpanded(false, false);
+            if (IsOwnWindow(GetForegroundWindow()) && returnFocus != IntPtr.Zero && IsWindowVisible(returnFocus) && !IsIconic(returnFocus))
                 SetForegroundWindow(returnFocus);
+            lastForeground = GetForegroundWindow();
         }
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)

@@ -42,6 +42,8 @@
   let currentNoteId = null;
   let currentColor = 'butter';
   let currentPinned = false;
+  let prevExpanded = false;
+  let openingFocusUntil = 0;
   let editable = false;
   let autoSortChecklist = true;
   let composing = false;
@@ -1056,6 +1058,7 @@
     });
 
     document.addEventListener('keydown', e => {
+      if (e.key === 'Tab') openingFocusUntil = 0;
       if (e.key === 'Escape' && !composing) {
         e.preventDefault();
         if (UI.isMenuOpen()) { UI.closeMenus(0); return; }
@@ -1063,6 +1066,12 @@
         ed.blur();
         post({ type: 'escape' });
       }
+    });
+    switcherBtn.addEventListener('focus', () => {
+      if (Date.now() > openingFocusUntil) return;
+      openingFocusUntil = 0;
+      if (editable && drawer.hidden) ed.focus({ preventScroll: true });
+      else switcherBtn.blur();
     });
     document.addEventListener('contextmenu', e => { if (!ed.contains(e.target)) e.preventDefault(); });
   }
@@ -1074,7 +1083,16 @@
       if (m.type === 'theme') document.documentElement.setAttribute('data-theme', m.dark ? 'dark' : 'light');
       else if (m.type === 'state') onState(m);
       else if (m.type === 'status') onStatus(!!m.saved);
-      else if (m.type === 'viewState') updatePinState(!!m.pinned);
+      else if (m.type === 'viewState') {
+        updatePinState(!!m.pinned);
+        const exp = !!m.expanded;
+        if (exp && !prevExpanded) {
+          openingFocusUntil = Date.now() + 300;
+          if (editable && drawer.hidden) ed.focus({ preventScroll: true });
+          else if (document.activeElement && document.activeElement.closest('.st-bar')) document.activeElement.blur();
+        }
+        prevExpanded = exp;
+      }
     });
   }
 

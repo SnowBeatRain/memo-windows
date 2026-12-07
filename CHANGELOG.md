@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.0.10] - 2026-12-07
+
+- Changed Desktop Sticky Notes to expand only when you actively click the edge handle (or enable Pin on Top), removing automatic expansion on desktop focus (`Win+D`) or pointer hover.
+- Kept the edge handle collapsed and non-intrusive across desktop/window switches while allowing unpinned sticky cards to fold back cleanly on Collapse, `Esc`, `Alt+F4`, or focus loss.
+- Redirected initial WebView2 keyboard focus to the note editor body on sticky expansion so header controls do not show an unintended focus ring.
+
 ## [0.0.9] - 2026-12-07
 
 - Redesigned Desktop Sticky Notes with rich WYSIWYG editing (headings, bold, highlight, bullet/numbered lists, checklists, quotes, and invisible Markdown shortcuts), lossless bidirectional HTML sync with the main library, 6 light/dark/high-contrast paper themes, a multi-note switcher drawer, free desktop positioning, edge/corner resizing, and optional always-on-top pinning.

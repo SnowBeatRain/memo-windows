@@ -25,7 +25,7 @@
 - **在正文里算清预算。** 单独一行写下 `单价 = 28`，下一行输入 `单价 * 12 =`，按 `Tab` 填入结果 `336`。修改单价，已有结果会随之更新。
 - **把相关资料放在手边。** 直接粘贴截图、拖入 PDF 内嵌预览或任意文件附件，打开涂鸦画板手绘草图，把网址存成书签预览卡片，或输入 `>>` 链接到另一篇笔记与本篇章节。
 - **随时呼出快速备忘录。** 窗口关闭后可常驻系统托盘，在任意界面按 `Ctrl + Alt + N`（可在设置中更改）即可在屏幕右下角弹出速记小窗。
-- **在桌面直接写便利贴。** 回到 Windows 桌面时，便利贴会自动展开，所见即所得直接编辑（支持标题、列表、待办清单与常见 Markdown 快捷输入）；切到其他窗口时，它会收成屏幕边缘的精致把手，悬停即可预览，也可一键固定在屏幕前端。便利贴与备忘录库实时互通，支持多便签切换、颜色主题与自由调整大小。
+- **在桌面直接写便利贴。** 常驻屏幕边缘的精致把手不会在切换桌面或窗口时意外弹出，点击把手即可展开所见即所得便利贴（支持标题、列表、待办清单与常见 Markdown 快捷输入）；切回其他应用、按 `Esc` 或点击收起按钮会自动折回边缘，也可一键固定在屏幕前端。便利贴与备忘录库实时互通，支持多便签切换、颜色主题与自由调整大小。
 
 ## 找回之前写的内容
 
@@ -73,10 +73,10 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-installer.ps1
 
 开发版支持 `-Run -DevTools`，可打开 WebView2 开发者工具。版本号来自 [VERSION](VERSION)，调整版本可使用 [bump-version.ps1](scripts/bump-version.ps1)。推送 `v*` 标签会触发 [GitHub 发布流程](.github/workflows/build.yml)。
 
-静默安装时可以分别指定程序和数据目录。以下示例适用于 v0.0.9。
+静默安装时可以分别指定程序和数据目录。以下示例适用于 v0.0.10。
 
 ```powershell
-.\dist\Memo-Windows-Setup-v0.0.9.exe /S "/INSTALLDIR=D:\Apps\备忘录" "/DATADIR=D:\MemoData" /NOLAUNCH
+.\dist\Memo-Windows-Setup-v0.0.10.exe /S "/INSTALLDIR=D:\Apps\备忘录" "/DATADIR=D:\MemoData" /NOLAUNCH
 ```
 
 </details>
