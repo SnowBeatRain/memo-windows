@@ -81,7 +81,9 @@ namespace MemoV2
         bool webDrag, webResize, edgeHovered;
         string resizeDir = "";
         string stateMessage;
-        string themeColor = "butter";
+        string themeColor = "auto";
+        string themeStyle = "pure-white";
+        string themeAccent = "sage";
         string noteTitle = "";
         int todoPending = 0;
         string monitor = "";
@@ -152,7 +154,7 @@ namespace MemoV2
             BindEdgeDrag(edge);
 
             card = new Panel { Dock = DockStyle.Fill };
-            view = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(255, 253, 244) };
+            view = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.White };
             card.Controls.Add(view);
             Controls.Add(card);
             Controls.Add(edge);
@@ -299,7 +301,12 @@ namespace MemoV2
 
         void PostTheme()
         {
-            Post(json.Serialize(new Dictionary<string, object> { { "type", "theme" }, { "dark", dark } }));
+            Post(json.Serialize(new Dictionary<string, object> {
+                { "type", "theme" },
+                { "dark", dark },
+                { "style", themeStyle },
+                { "accent", themeAccent }
+            }));
         }
 
         void PostViewState()
@@ -363,11 +370,97 @@ namespace MemoV2
             Post(json.Serialize(new Dictionary<string, object> { { "type", "status" }, { "saved", saved } }));
         }
 
-        public void SetTheme(bool darkTheme)
+        public void SetTheme(bool darkTheme, string style = null, string accent = null)
         {
             dark = darkTheme;
+            if (!string.IsNullOrEmpty(style)) themeStyle = style;
+            if (!string.IsNullOrEmpty(accent)) themeAccent = accent;
             ApplyColors();
             PostTheme();
+        }
+
+        void GetAutoSyncedPalette(out Color borderColor, out Color bgColor, out Color tabBg, out Color tabInk)
+        {
+            if (dark)
+            {
+                switch (themeStyle)
+                {
+                    case "stationery":
+                        bgColor = Color.FromArgb(40, 44, 39);
+                        borderColor = Color.FromArgb(70, 76, 68);
+                        break;
+                    case "sage":
+                        bgColor = Color.FromArgb(36, 46, 37);
+                        borderColor = Color.FromArgb(64, 78, 66);
+                        break;
+                    case "warm-paper":
+                        bgColor = Color.FromArgb(44, 41, 37);
+                        borderColor = Color.FromArgb(77, 72, 65);
+                        break;
+                    default:
+                        bgColor = Color.FromArgb(30, 31, 33);
+                        borderColor = Color.FromArgb(68, 70, 74);
+                        break;
+                }
+                switch (themeAccent)
+                {
+                    case "sand":
+                        tabBg = Color.FromArgb(219, 182, 110);
+                        tabInk = Color.FromArgb(43, 31, 9);
+                        break;
+                    case "terracotta":
+                        tabBg = Color.FromArgb(212, 108, 78);
+                        tabInk = Color.FromArgb(30, 22, 20);
+                        break;
+                    case "slate":
+                        tabBg = Color.FromArgb(123, 153, 173);
+                        tabInk = Color.FromArgb(22, 28, 32);
+                        break;
+                    default:
+                        tabBg = Color.FromArgb(133, 148, 131);
+                        tabInk = Color.FromArgb(24, 28, 24);
+                        break;
+                }
+                return;
+            }
+            switch (themeStyle)
+            {
+                case "stationery":
+                    bgColor = Color.FromArgb(248, 245, 235);
+                    borderColor = Color.FromArgb(214, 206, 188);
+                    break;
+                case "sage":
+                    bgColor = Color.FromArgb(248, 245, 235);
+                    borderColor = Color.FromArgb(189, 201, 186);
+                    break;
+                case "warm-paper":
+                    bgColor = Color.FromArgb(253, 253, 251);
+                    borderColor = Color.FromArgb(221, 218, 208);
+                    break;
+                default:
+                    bgColor = Color.White;
+                    borderColor = Color.FromArgb(213, 216, 218);
+                    break;
+            }
+            switch (themeAccent)
+            {
+                case "sand":
+                    tabBg = Color.FromArgb(229, 194, 125);
+                    tabInk = Color.FromArgb(79, 56, 16);
+                    break;
+                case "terracotta":
+                    tabBg = Color.FromArgb(200, 90, 59);
+                    tabInk = Color.FromArgb(250, 248, 242);
+                    break;
+                case "slate":
+                    tabBg = Color.FromArgb(110, 133, 148);
+                    tabInk = Color.FromArgb(250, 248, 242);
+                    break;
+                default:
+                    tabBg = Color.FromArgb(133, 148, 131);
+                    tabInk = Color.White;
+                    break;
+            }
         }
 
         void GetStickyPalette(out Color borderColor, out Color bgColor, out Color tabBg, out Color tabInk)
@@ -380,40 +473,45 @@ namespace MemoV2
                 tabInk = SystemColors.HighlightText;
                 return;
             }
+            if (string.IsNullOrEmpty(themeColor) || themeColor == "auto")
+            {
+                GetAutoSyncedPalette(out borderColor, out bgColor, out tabBg, out tabInk);
+                return;
+            }
             if (dark)
             {
-                borderColor = Color.FromArgb(72, 72, 76);
+                borderColor = Color.FromArgb(68, 72, 65);
                 switch (themeColor)
                 {
                     case "paper":
-                        bgColor = Color.FromArgb(30, 30, 32);
-                        tabBg = Color.FromArgb(255, 214, 10);
-                        tabInk = Color.FromArgb(64, 50, 0);
+                        bgColor = Color.FromArgb(38, 41, 36);
+                        tabBg = Color.FromArgb(133, 148, 131);
+                        tabInk = Color.FromArgb(24, 30, 24);
                         break;
                     case "mint":
-                        bgColor = Color.FromArgb(26, 37, 32);
-                        tabBg = Color.FromArgb(68, 198, 140);
-                        tabInk = Color.FromArgb(14, 48, 32);
+                        bgColor = Color.FromArgb(31, 40, 32);
+                        tabBg = Color.FromArgb(141, 163, 138);
+                        tabInk = Color.FromArgb(20, 32, 22);
                         break;
                     case "sky":
-                        bgColor = Color.FromArgb(27, 34, 45);
-                        tabBg = Color.FromArgb(88, 166, 255);
-                        tabInk = Color.FromArgb(14, 40, 72);
+                        bgColor = Color.FromArgb(30, 39, 46);
+                        tabBg = Color.FromArgb(135, 168, 190);
+                        tabInk = Color.FromArgb(18, 34, 46);
                         break;
                     case "lavender":
-                        bgColor = Color.FromArgb(36, 31, 45);
-                        tabBg = Color.FromArgb(182, 142, 255);
-                        tabInk = Color.FromArgb(44, 24, 78);
+                        bgColor = Color.FromArgb(38, 33, 44);
+                        tabBg = Color.FromArgb(177, 154, 194);
+                        tabInk = Color.FromArgb(36, 24, 48);
                         break;
                     case "rose":
-                        bgColor = Color.FromArgb(43, 30, 35);
-                        tabBg = Color.FromArgb(255, 126, 162);
-                        tabInk = Color.FromArgb(74, 20, 38);
+                        bgColor = Color.FromArgb(45, 32, 29);
+                        tabBg = Color.FromArgb(214, 118, 91);
+                        tabInk = Color.FromArgb(48, 22, 16);
                         break;
                     default:
-                        bgColor = Color.FromArgb(38, 36, 28);
-                        tabBg = Color.FromArgb(255, 214, 10);
-                        tabInk = Color.FromArgb(74, 58, 0);
+                        bgColor = Color.FromArgb(43, 38, 28);
+                        tabBg = Color.FromArgb(219, 182, 110);
+                        tabInk = Color.FromArgb(52, 38, 12);
                         break;
                 }
                 return;
@@ -421,40 +519,40 @@ namespace MemoV2
             switch (themeColor)
             {
                 case "paper":
-                    borderColor = Color.FromArgb(212, 210, 204);
+                    borderColor = Color.FromArgb(216, 220, 215);
                     bgColor = Color.White;
-                    tabBg = Color.FromArgb(245, 184, 0);
-                    tabInk = Color.FromArgb(115, 78, 0);
+                    tabBg = Color.FromArgb(133, 148, 131);
+                    tabInk = Color.White;
                     break;
                 case "mint":
-                    borderColor = Color.FromArgb(182, 224, 204);
-                    bgColor = Color.FromArgb(243, 251, 247);
-                    tabBg = Color.FromArgb(46, 164, 108);
-                    tabInk = Color.White;
+                    borderColor = Color.FromArgb(188, 202, 186);
+                    bgColor = Color.FromArgb(239, 243, 238);
+                    tabBg = Color.FromArgb(133, 148, 131);
+                    tabInk = Color.FromArgb(248, 245, 235);
                     break;
                 case "sky":
-                    borderColor = Color.FromArgb(182, 208, 242);
-                    bgColor = Color.FromArgb(243, 248, 255);
-                    tabBg = Color.FromArgb(48, 128, 232);
-                    tabInk = Color.White;
+                    borderColor = Color.FromArgb(186, 204, 216);
+                    bgColor = Color.FromArgb(239, 244, 247);
+                    tabBg = Color.FromArgb(123, 150, 168);
+                    tabInk = Color.FromArgb(250, 248, 242);
                     break;
                 case "lavender":
-                    borderColor = Color.FromArgb(208, 192, 240);
-                    bgColor = Color.FromArgb(248, 245, 255);
-                    tabBg = Color.FromArgb(130, 84, 216);
-                    tabInk = Color.White;
+                    borderColor = Color.FromArgb(204, 194, 214);
+                    bgColor = Color.FromArgb(244, 240, 247);
+                    tabBg = Color.FromArgb(155, 132, 173);
+                    tabInk = Color.FromArgb(250, 248, 242);
                     break;
                 case "rose":
-                    borderColor = Color.FromArgb(238, 192, 205);
-                    bgColor = Color.FromArgb(255, 245, 247);
-                    tabBg = Color.FromArgb(218, 72, 112);
-                    tabInk = Color.White;
+                    borderColor = Color.FromArgb(224, 192, 182);
+                    bgColor = Color.FromArgb(250, 240, 236);
+                    tabBg = Color.FromArgb(200, 90, 59);
+                    tabInk = Color.FromArgb(250, 248, 242);
                     break;
                 default:
-                    borderColor = Color.FromArgb(228, 206, 140);
-                    bgColor = Color.FromArgb(255, 253, 244);
-                    tabBg = Color.FromArgb(245, 184, 0);
-                    tabInk = Color.FromArgb(110, 74, 0);
+                    borderColor = Color.FromArgb(219, 182, 110);
+                    bgColor = Color.FromArgb(250, 242, 220);
+                    tabBg = Color.FromArgb(229, 194, 125);
+                    tabInk = Color.FromArgb(88, 62, 18);
                     break;
             }
         }

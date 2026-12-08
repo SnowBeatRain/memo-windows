@@ -49,23 +49,38 @@ if (-not (Test-WebView2Binaries)) {
     Write-Host "[deps] WebView2 SDK ($wvVersion) verified and ready."
 }
 
-# 2. Ensure multi-size application icon exists in vendor\memo.ico
-if (-not (Test-Path $icoPath)) {
-    Write-Host "[deps] Generating multi-resolution memo.ico..."
+# 2. Ensure multi-size application icon exists in vendor\memo.ico (sync from tracked assets\memo.ico)
+$trackedIco = Join-Path $repoRoot 'assets\memo.ico'
+if (Test-Path $trackedIco) {
+    $needCopy = -not (Test-Path $icoPath)
+    if (-not $needCopy) {
+        $srcHash = (Get-FileHash $trackedIco -Algorithm SHA256).Hash
+        $dstHash = (Get-FileHash $icoPath -Algorithm SHA256).Hash
+        $needCopy = ($srcHash -ne $dstHash)
+    }
+    if ($needCopy) {
+        Copy-Item $trackedIco -Destination $icoPath -Force
+        Write-Host "[deps] Synced vendor\memo.ico from assets\memo.ico."
+    }
+} elseif (-not (Test-Path $icoPath)) {
+    Write-Host "[deps] Generating fallback Morandi memo.ico..."
     function New-NotesIconPng([int]$size) {
         $bmp = New-Object System.Drawing.Bitmap $size, $size
         $g = [System.Drawing.Graphics]::FromImage($bmp)
         $path = New-Object System.Drawing.Drawing2D.GraphicsPath
-        $paperBrush = $null; $hdrBrush = $null; $sepPen = $null; $linePen = $null; $borderPen = $null
+        $pagePath = New-Object System.Drawing.Drawing2D.GraphicsPath
+        $foldPath = New-Object System.Drawing.Drawing2D.GraphicsPath
+        $ribbonPath = New-Object System.Drawing.Drawing2D.GraphicsPath
+        $sageBrush = $null; $paperBrush = $null; $foldBrush = $null; $ribbonBrush = $null; $stickyBrush = $null; $stripBrush = $null
         $ms = New-Object System.IO.MemoryStream
         try {
             $g.SmoothingMode = 'HighQuality'
             $g.PixelOffsetMode = 'HighQuality'
             $g.Clear([System.Drawing.Color]::Transparent)
 
-            $m = [Math]::Max(1, [int][Math]::Round($size * 0.06))
+            $m = [Math]::Max(1, [int][Math]::Round($size * 0.05))
             $w = $size - 2 * $m
-            $r = [Math]::Max(4, [int][Math]::Round($size * 0.23))
+            $r = [Math]::Max(4, [int][Math]::Round($size * 0.24))
 
             $path.AddArc($m, $m, $r, $r, 180, 90)
             $path.AddArc($m + $w - $r, $m, $r, $r, 270, 90)
@@ -73,45 +88,60 @@ if (-not (Test-Path $icoPath)) {
             $path.AddArc($m, $m + $w - $r, $r, $r, 90, 90)
             $path.CloseFigure()
 
-            $paperBrush = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 252, 252, 254))
-            $g.FillPath($paperBrush, $path)
-            $g.SetClip($path)
+            $sageBrush = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 133, 148, 131))
+            $g.FillPath($sageBrush, $path)
 
-            $hdrH = [int][Math]::Round($size * 0.31)
-            $gradRect = New-Object System.Drawing.Rectangle 0, 0, $size, ([Math]::Max(2, $hdrH))
-            $hdrBrush = New-Object System.Drawing.Drawing2D.LinearGradientBrush(
-                $gradRect,
-                ([System.Drawing.Color]::FromArgb(255, 255, 214, 10)),
-                ([System.Drawing.Color]::FromArgb(255, 244, 180, 0)),
-                90.0
-            )
-            $g.FillRectangle($hdrBrush, $gradRect)
+            $px = $size * 0.24; $py = $size * 0.19; $pw = $size * 0.49; $ph = $size * 0.62; $fold = $size * 0.12
+            $pagePath.AddPolygon([System.Drawing.PointF[]]@(
+                (New-Object System.Drawing.PointF $px, $py),
+                (New-Object System.Drawing.PointF ($px + $pw - $fold), $py),
+                (New-Object System.Drawing.PointF ($px + $pw), ($py + $fold)),
+                (New-Object System.Drawing.PointF ($px + $pw), ($py + $ph)),
+                (New-Object System.Drawing.PointF $px, ($py + $ph))
+            ))
+            $paperBrush = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 248, 245, 235))
+            $g.FillPath($paperBrush, $pagePath)
 
-            $sepPen = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(190, 212, 155, 0)), ([Math]::Max(1.0, $size * 0.02))
-            $g.DrawLine($sepPen, 0, $hdrH, $size, $hdrH)
+            $foldPath.AddPolygon([System.Drawing.PointF[]]@(
+                (New-Object System.Drawing.PointF ($px + $pw - $fold), $py),
+                (New-Object System.Drawing.PointF ($px + $pw - $fold), ($py + $fold)),
+                (New-Object System.Drawing.PointF ($px + $pw), ($py + $fold))
+            ))
+            $foldBrush = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 234, 228, 211))
+            $g.FillPath($foldBrush, $foldPath)
 
-            $linePen = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(180, 208, 208, 214)), ([Math]::Max(1.0, $size * 0.028))
-            foreach ($f in 0.49, 0.64, 0.79) {
-                $y = [int][Math]::Round($size * $f)
-                $g.DrawLine($linePen, [int]($size * 0.17), $y, [int]($size * 0.83), $y)
-            }
+            $rx = $size * 0.32; $rw = $size * 0.082; $rh = $size * 0.12
+            $ribbonPath.AddPolygon([System.Drawing.PointF[]]@(
+                (New-Object System.Drawing.PointF $rx, $py),
+                (New-Object System.Drawing.PointF ($rx + $rw), $py),
+                (New-Object System.Drawing.PointF ($rx + $rw), ($py + $rh)),
+                (New-Object System.Drawing.PointF ($rx + $rw * 0.5), ($py + $rh * 0.76)),
+                (New-Object System.Drawing.PointF $rx, ($py + $rh))
+            ))
+            $ribbonBrush = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 200, 90, 59))
+            $g.FillPath($ribbonBrush, $ribbonPath)
 
-            $g.ResetClip()
-            $borderPen = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(45, 0, 0, 0)), ([Math]::Max(1.0, $size * 0.02))
-            $g.DrawPath($borderPen, $path)
+            $state = $g.Save()
+            $g.TranslateTransform($size * 0.48, $size * 0.56)
+            $g.RotateTransform(-9.5)
+            $sw = $size * 0.32
+            $stickyBrush = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 229, 194, 125))
+            $stripBrush = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 219, 182, 110))
+            $g.FillRectangle($stickyBrush, 0, 0, $sw, $sw)
+            $g.FillRectangle($stripBrush, 0, 0, $sw, $sw * 0.19)
+            $g.Restore($state)
 
             $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
             return ,$ms.ToArray()
         } finally {
-            if ($borderPen) { $borderPen.Dispose() }
-            if ($linePen) { $linePen.Dispose() }
-            if ($sepPen) { $sepPen.Dispose() }
-            if ($hdrBrush) { $hdrBrush.Dispose() }
+            if ($stripBrush) { $stripBrush.Dispose() }
+            if ($stickyBrush) { $stickyBrush.Dispose() }
+            if ($ribbonBrush) { $ribbonBrush.Dispose() }
+            if ($foldBrush) { $foldBrush.Dispose() }
             if ($paperBrush) { $paperBrush.Dispose() }
-            $path.Dispose()
-            $g.Dispose()
-            $bmp.Dispose()
-            $ms.Dispose()
+            if ($sageBrush) { $sageBrush.Dispose() }
+            $ribbonPath.Dispose(); $foldPath.Dispose(); $pagePath.Dispose(); $path.Dispose()
+            $g.Dispose(); $bmp.Dispose(); $ms.Dispose()
         }
     }
 

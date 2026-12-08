@@ -575,18 +575,18 @@ namespace MemoInstaller
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
             ClientSize = new Size(S(540), S(452));
-            BackColor = Color.FromArgb(245, 245, 247);
+            BackColor = Color.FromArgb(242, 238, 227);
             Font = new Font("Microsoft YaHei UI", 9.5f);
 
             Icon appIcon = null;
             try { appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); Icon = appIcon; } catch { }
 
-            // ---------- 顶部白色品牌栏 ----------
+            // ---------- 顶部奶油米白品牌栏 ----------
             Panel header = new Panel
             {
                 Dock = DockStyle.Top,
                 Height = S(82),
-                BackColor = Color.White
+                BackColor = Color.FromArgb(248, 245, 235)
             };
             if (appIcon != null)
             {
@@ -603,18 +603,18 @@ namespace MemoInstaller
             {
                 Text = "安装 备忘录",
                 Font = new Font("Microsoft YaHei UI", 15f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(29, 29, 31),
+                ForeColor = Color.FromArgb(43, 46, 42),
                 Location = new Point(S(84), S(16)),
                 AutoSize = true
             };
             Label lblSub = new Label
             {
-                Text = "v" + Program.AppVersion + " · 纯本地离线备忘录（富文本 / 清单 / 智能文件夹 / AES-256 锁定）",
-                ForeColor = Color.FromArgb(110, 110, 115),
+                Text = "v" + Program.AppVersion + " · 纯本地离线手账备忘录（富文本 / 便利贴 / 智能文件夹 / AES-256 锁定）",
+                ForeColor = Color.FromArgb(91, 96, 89),
                 Location = new Point(S(86), S(47)),
                 AutoSize = true
             };
-            Panel hdrLine = new Panel { Dock = DockStyle.Bottom, Height = 1, BackColor = Color.FromArgb(224, 224, 229) };
+            Panel hdrLine = new Panel { Dock = DockStyle.Bottom, Height = 1, BackColor = Color.FromArgb(216, 210, 196) };
             header.Controls.AddRange(new Control[] { lblTitle, lblSub, hdrLine });
 
             // ---------- 1. 程序安装目录 ----------
@@ -622,7 +622,7 @@ namespace MemoInstaller
             {
                 Text = "程序安装目录",
                 Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(29, 29, 31),
+                ForeColor = Color.FromArgb(43, 46, 42),
                 Location = new Point(S(26), S(100)),
                 AutoSize = true
             };
@@ -631,6 +631,8 @@ namespace MemoInstaller
                 Text = defaults.InstallDir,
                 Location = new Point(S(26), S(125)),
                 Size = new Size(S(400), S(28)),
+                BackColor = Color.FromArgb(250, 248, 240),
+                ForeColor = Color.FromArgb(43, 46, 42),
                 Font = new Font("Microsoft YaHei UI", 9.5f)
             };
             btnBrowseInstall = MakeSecondaryBtn("浏览…", S(434), S(123), S(80), S(30));
@@ -641,7 +643,7 @@ namespace MemoInstaller
             {
                 Text = "数据存储路径（笔记正文与图片独立保存，重装或升级不会丢失）",
                 Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(29, 29, 31),
+                ForeColor = Color.FromArgb(43, 46, 42),
                 Location = new Point(S(26), S(172)),
                 AutoSize = true
             };
@@ -650,6 +652,8 @@ namespace MemoInstaller
                 Text = defaults.DataDir,
                 Location = new Point(S(26), S(197)),
                 Size = new Size(S(400), S(28)),
+                BackColor = Color.FromArgb(250, 248, 240),
+                ForeColor = Color.FromArgb(43, 46, 42),
                 Font = new Font("Microsoft YaHei UI", 9.5f)
             };
             btnBrowseData = MakeSecondaryBtn("浏览…", S(434), S(195), S(80), S(30));
@@ -682,7 +686,7 @@ namespace MemoInstaller
             lblStatus = new Label
             {
                 Text = "准备就绪 · 所需磁盘空间约 1.5 MB",
-                ForeColor = Color.FromArgb(110, 110, 115),
+                ForeColor = Color.FromArgb(91, 96, 89),
                 Location = new Point(S(26), S(320)),
                 Size = new Size(S(488), S(22))
             };
@@ -700,7 +704,7 @@ namespace MemoInstaller
             {
                 Location = new Point(0, S(382)),
                 Size = new Size(S(540), 1),
-                BackColor = Color.FromArgb(224, 224, 229)
+                BackColor = Color.FromArgb(216, 210, 196)
             };
 
             btnCancel = MakeSecondaryBtn("取消", S(306), S(398), S(88), S(36));
@@ -712,12 +716,13 @@ namespace MemoInstaller
                 Location = new Point(S(404), S(398)),
                 Size = new Size(S(110), S(36)),
                 FlatStyle = FlatStyle.Flat,
-                BackColor = Color.FromArgb(245, 184, 0),
-                ForeColor = Color.FromArgb(29, 29, 31),
+                BackColor = Color.FromArgb(100, 119, 98),
+                ForeColor = Color.FromArgb(250, 248, 242),
                 Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold),
                 Cursor = Cursors.Hand
             };
             btnInstall.FlatAppearance.BorderSize = 0;
+            btnInstall.FlatAppearance.MouseOverBackColor = Color.FromArgb(85, 103, 83);
             btnInstall.Click += OnInstallClick;
 
             AcceptButton = btnInstall;
@@ -740,11 +745,11 @@ namespace MemoInstaller
                 Location = new Point(x, y),
                 Size = new Size(w, h),
                 FlatStyle = FlatStyle.Flat,
-                BackColor = Color.White,
-                ForeColor = Color.FromArgb(29, 29, 31),
+                BackColor = Color.FromArgb(250, 248, 240),
+                ForeColor = Color.FromArgb(43, 46, 42),
                 Cursor = Cursors.Hand
             };
-            b.FlatAppearance.BorderColor = Color.FromArgb(205, 205, 210);
+            b.FlatAppearance.BorderColor = Color.FromArgb(206, 200, 184);
             b.FlatAppearance.BorderSize = 1;
             return b;
         }

@@ -11,7 +11,7 @@ const EditorSketch = (function () {
 
     const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
     let tool = 'pen'; // pen | marker | eraser | line | rect | arrow
-    let color = '#1D1D1F';
+    let color = '#2B2E2A';
     let size = 3.5;
 
     let baseImage = null;
@@ -104,7 +104,7 @@ const EditorSketch = (function () {
       { id: 'rect', label: '矩形' },
       { id: 'eraser', label: '橡皮' },
     ];
-    const colors = ['#1D1D1F', '#D70015', '#F58200', '#E0B000', '#159947', '#0066CC', '#7B3FE4'];
+    const colors = ['#2B2E2A', '#C85A3B', '#D08B46', '#D8B366', '#6B8068', '#5B7A8C', '#886D99'];
 
     const toolBtns = toolDefs.map(t => h('button', {
       type: 'button',

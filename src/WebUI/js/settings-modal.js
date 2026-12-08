@@ -41,6 +41,19 @@ const SettingsModal = (function () {
         return sel;
       };
 
+      const STYLE_PRESETS = [
+        { id: 'pure-white', name: '纯净雪白', desc: '纯白极简界面' },
+        { id: 'warm-paper', name: '素雅浅白', desc: '柔和浅白纸感' },
+        { id: 'stationery', name: '手账纸韵', desc: '奶油米白手账' },
+        { id: 'sage',       name: '鼠尾草林', desc: '鼠尾草绿森系' },
+      ];
+      const ACCENT_PRESETS = [
+        { id: 'sage',       name: '鼠尾草绿', swatch: '#859483' },
+        { id: 'sand',       name: '暖沙黄',   swatch: '#E5C27D' },
+        { id: 'terracotta', name: '赤陶橘',   swatch: '#C85A3B' },
+        { id: 'slate',      name: '雾凇蓝',   swatch: '#6E8594' },
+      ];
+
       const themeChoices = h('fieldset', { class: 'theme-choices' }, h('legend', { text: '外观模式' }));
       for (const [value, name] of [['light', '浅色'], ['dark', '深色'], ['system', '跟随系统']]) {
         const input = h('input', { type: 'radio', name: 'settings-theme', value });
@@ -50,6 +63,35 @@ const SettingsModal = (function () {
           h('span', { class: 'sample-sidebar' }), h('span', { class: 'sample-list' }), h('span', { class: 'sample-page' }));
         themeChoices.appendChild(h('label', { class: 'theme-choice' }, input, sample, h('span', { text: name })));
       }
+
+      const currentStyle = STYLE_PRESETS.some(p => p.id === s.themeStyle) ? s.themeStyle : 'pure-white';
+      const styleChoices = h('fieldset', { class: 'style-choices' }, h('legend', { text: '主题风格' }));
+      for (const preset of STYLE_PRESETS) {
+        const input = h('input', { type: 'radio', name: 'settings-style', value: preset.id });
+        input.checked = preset.id === currentStyle;
+        input.onchange = () => applySettings(false);
+        const swatches = h('span', { class: 'style-swatches style-sw-' + preset.id, 'aria-hidden': 'true' },
+          h('span'), h('span'), h('span'));
+        const card = h('span', { class: 'style-card' },
+          swatches,
+          h('span', { class: 'style-name', text: preset.name }),
+          h('span', { class: 'style-desc', text: preset.desc }));
+        styleChoices.appendChild(h('label', { class: 'style-choice' }, input, card));
+      }
+
+      const currentAccent = ACCENT_PRESETS.some(p => p.id === s.accentColor) ? s.accentColor : 'sage';
+      const accentChoices = h('fieldset', { class: 'accent-choices' }, h('legend', { text: '强调色' }));
+      const accentGrid = h('div', { class: 'accent-grid' });
+      for (const acc of ACCENT_PRESETS) {
+        const input = h('input', { type: 'radio', name: 'settings-accent', value: acc.id });
+        input.checked = acc.id === currentAccent;
+        input.onchange = () => applySettings(false);
+        accentGrid.appendChild(h('label', { class: 'accent-choice' },
+          input,
+          h('span', { class: 'accent-dot', style: { background: acc.swatch }, 'aria-hidden': 'true' }),
+          h('span', { text: acc.name })));
+      }
+      accentChoices.appendChild(accentGrid);
       const sortSel = mkSel([['edited', '编辑日期'], ['created', '创建日期'], ['title', '标题']], s.sortBy);
       const startSel = mkSel([['h1', '标题'], ['h2', '小标题'], ['h3', '副标题'], ['div', '正文']], s.newNoteStart);
       const groupSel = h('input', { type: 'checkbox', role: 'switch', class: 'settings-switch', checked: !!s.groupByDate });
@@ -203,8 +245,14 @@ const SettingsModal = (function () {
       function group(title, ...rows) {
         return h('section', { class: 'settings-group' }, h('h3', { text: title }), h('div', { class: 'settings-rows' }, rows));
       }
+      const aboutBrand = h('div', { class: 'about-brand' },
+        h('img', { class: 'about-icon', src: 'assets/memo-icon.svg', alt: '备忘录应用图标' }),
+        h('div', { class: 'about-info' },
+          h('div', { class: 'about-name', text: 'Memo for Windows' }),
+          h('div', { class: 'about-sub', text: '温润莫兰迪手账 · 纯本地离线备忘录与桌面便利贴' })));
+
       const categories = [
-        ['appearance', '外观', 'appearance', [themeChoices, group('笔记列表', row('排序方式', sortSel), row('按日期分组', groupSel))]],
+        ['appearance', '外观', 'appearance', [themeChoices, styleChoices, accentChoices, group('笔记列表', row('排序方式', sortSel), row('按日期分组', groupSel))]],
         ['editor', '编辑', 'compose', [
           group('新建笔记', row('起始段落样式', startSel), row('信纸背景', paperSel)),
           group('编辑工具', row('已勾选项目移到底部', checkSortSel), row('数学计算结果', mathSel)),
@@ -218,7 +266,7 @@ const SettingsModal = (function () {
           group('密码保护', row('备忘录与文件夹密码', pwBtn), row('自动上锁', lockTimeSel)),
           group('数据目录', pathLabel, h('div', { class: 'settings-actions' }, folderBtn, changeFolderBtn, cleanupBtn)),
         ]],
-        ['updates', '软件更新', 'download', [group('Memo for Windows', row(Store.appVersion ? '当前版本 v' + Store.appVersion : '浏览器预览', updateBtn), updateStatus)]],
+        ['updates', '软件更新', 'download', [group('关于与更新', aboutBrand, row(Store.appVersion ? '当前版本 v' + Store.appVersion : '浏览器预览', updateBtn), updateStatus)]],
       ];
 
       const tabs = h('div', { class: 'settings-tabs', role: 'tablist', 'aria-label': '设置类别', 'aria-orientation': 'vertical' });
@@ -278,6 +326,10 @@ const SettingsModal = (function () {
 
       async function applySettings(refreshList, announceHotkey) {
         s.theme = $('input:checked', themeChoices).value;
+        const checkedStyle = $('input:checked', styleChoices);
+        if (checkedStyle) s.themeStyle = checkedStyle.value;
+        const checkedAccent = $('input:checked', accentChoices);
+        if (checkedAccent) s.accentColor = checkedAccent.value;
         s.sortBy = sortSel.value;
         s.newNoteStart = startSel.value;
         s.groupByDate = groupSel.checked;

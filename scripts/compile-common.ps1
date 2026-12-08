@@ -30,7 +30,7 @@ function Copy-WebUI([string]$repoRoot, [string]$destDir) {
     Get-ChildItem $srcWeb -Filter '*.html' -File | ForEach-Object {
         Copy-Item $_.FullName -Destination $destDir -Force
     }
-    foreach ($sub in @('css', 'js')) {
+    foreach ($sub in @('assets', 'css', 'js')) {
         $subSrc = Join-Path $srcWeb $sub
         if (Test-Path $subSrc) {
             $subDest = Join-Path $destDir $sub

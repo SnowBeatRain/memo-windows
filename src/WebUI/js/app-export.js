@@ -19,11 +19,11 @@ const NoteExportHistory = (function () {
       } else if (format === 'html') {
         const renderedBody = await buildSelfContainedExportHtml(html);
         const doc = '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>' + esc(note.title) +
-          '</title><style>body{font-family:-apple-system,"Microsoft YaHei UI",sans-serif;max-width:740px;margin:32px auto;padding:0 20px;line-height:1.65;color:#1d1d1f}' +
-          'table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:6px 10px}blockquote{border-left:3px solid #f5b800;margin:8px 0;padding-left:12px;color:#555}' +
-          'img{max-width:100%;border-radius:8px}mark{background:rgba(255,149,0,0.22);color:#874300;padding:1px 3px;border-radius:3px}' +
-          '.export-card{border:1px solid #ddd;border-radius:10px;padding:10px 14px;margin:10px 0;background:#f8f8f9;font-size:13px}' +
-          '.export-card a{color:#0066cc;text-decoration:none;font-weight:600}.export-card small{display:block;color:#666;margin-top:2px}</style></head><body>' +
+          '</title><style>body{font-family:-apple-system,"Microsoft YaHei UI",sans-serif;max-width:740px;margin:32px auto;padding:0 20px;line-height:1.68;color:#2b2e2a;background:#f8f5eb}' +
+          'table{border-collapse:collapse}td,th{border:1px solid #d6d0c0;padding:6px 10px}blockquote{border-left:3px solid #859483;margin:8px 0;padding:4px 12px;color:#5b6059;background:rgba(133,148,131,0.09);border-radius:0 6px 6px 0}' +
+          'img{max-width:100%;border-radius:8px}mark{background:rgba(229,194,125,0.42);color:#825219;padding:1px 3px;border-radius:3px}' +
+          '.export-card{border:1px solid #d6d0c0;border-radius:10px;padding:10px 14px;margin:10px 0;background:#f2eee3;font-size:13px}' +
+          '.export-card a{color:#495e47;text-decoration:none;font-weight:600}.export-card small{display:block;color:#5b6059;margin-top:2px}</style></head><body>' +
           renderedBody + '</body></html>';
         const r = await Bridge.call('exportFile', { defaultName: safeName + '.html', content: doc, filter: '网页文件 (*.html)|*.html' });
         if (r && r.saved) UI.toast('已导出 HTML');

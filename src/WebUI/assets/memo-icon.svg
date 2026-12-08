@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <defs>
+    <!-- Soft matte paper shadows (flat vector micro-depth, no heavy 3D) -->
+    <filter id="page-shadow" x="-12%" y="-10%" width="128%" height="128%">
+      <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#2D362C" flood-opacity="0.14"/>
+    </filter>
+    <filter id="sticky-shadow" x="-16%" y="-14%" width="140%" height="140%">
+      <feDropShadow dx="-2" dy="8" stdDeviation="7" flood-color="#2D362C" flood-opacity="0.18"/>
+    </filter>
+    <linearGradient id="curl-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#D4AC60"/>
+      <stop offset="55%" stop-color="#DFBA73"/>
+      <stop offset="100%" stop-color="#BA9046"/>
+    </linearGradient>
+    <clipPath id="sticky-clip">
+      <path d="M0 4 C0 1.8 1.8 0 4 0 H158 C160.2 0 162 1.8 162 4 V116 C162 128 148 158 118 162 H4 C1.8 162 0 160.2 0 158 Z"/>
+    </clipPath>
+  </defs>
+
+  <!-- 1. Squircle Base Plate: Matte Muted Sage Green (#859483) -->
+  <path
+    d="M142 24 H370 C444 24 488 68 488 142 V370 C488 444 444 488 370 488 H142 C68 488 24 444 24 370 V142 C24 68 68 24 142 24 Z"
+    fill="#859483"/>
+
+  <!-- 2. Main Note Page: Creamy Ivory White (#F8F5EB) with Top-Right Fold (#EAE4D3) & Terracotta Ribbon (#C85A3B) -->
+  <g filter="url(#page-shadow)">
+    <!-- Page body with cut top-right corner -->
+    <path
+      d="M142 96 H314 L374 156 V396 C374 405.9 365.9 414 356 414 H142 C132.1 414 124 405.9 124 396 V114 C124 104.1 132.1 96 142 96 Z"
+      fill="#F8F5EB"/>
+    <!-- Geometric folded top-right corner (#EAE4D3) -->
+    <path
+      d="M314 96 V142 C314 149.7 320.3 156 328 156 H374 Z"
+      fill="#EAE4D3"/>
+    <!-- Minimalist notched terracotta-orange ribbon bookmark (#C85A3B) -->
+    <path
+      d="M162 96 H204 V156 L183 142 L162 156 Z"
+      fill="#C85A3B"/>
+  </g>
+
+  <!-- 3. Overlapping Slightly Tilted Sticky Note: Matte Warm Sand Yellow (#E5C27D) + Top Strip (#DBB66E) -->
+  <g transform="translate(244, 286) rotate(-9.5)" filter="url(#sticky-shadow)">
+    <g clip-path="url(#sticky-clip)">
+      <!-- Sticky body (#E5C27D) -->
+      <rect x="0" y="0" width="162" height="162" fill="#E5C27D"/>
+      <!-- Subtly darker top adhesive strip (#DBB66E) -->
+      <rect x="0" y="0" width="162" height="30" fill="#DBB66E"/>
+    </g>
+    <!-- Gently curled bottom-right corner -->
+    <path
+      d="M118 162 C132 153 135 136 131 124 C143 128 154 125 162 116 C158 139 140 158 118 162 Z"
+      fill="url(#curl-grad)"/>
+  </g>
+</svg>

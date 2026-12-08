@@ -160,16 +160,24 @@ const App = (function () {
     $('#btn-settings').innerHTML = icon('gear');
 
     $('.lock-big').innerHTML = icon('lock');
-    $('.empty-ic').innerHTML = icon('note');
+    $('.empty-ic').innerHTML = '<img class="empty-brand-icon" src="assets/memo-icon.svg" alt="" aria-hidden="true">';
     $('.multi-stack').innerHTML = icon('copy');
   }
 
   /* ---------------- 主题、布局与托盘热键 ---------------- */
+  const VALID_THEME_STYLES = new Set(['pure-white', 'warm-paper', 'stationery', 'sage']);
+  const VALID_ACCENT_COLORS = new Set(['sage', 'sand', 'terracotta', 'slate']);
+
   function applyTheme() {
     const pref = Store.settings.theme || 'system';
     const isDark = pref === 'dark' || (pref === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-    document.documentElement.setAttribute('data-theme', isDark ? 'dark' : 'light');
-    Bridge.call('setTheme', { dark: isDark });
+    const style = VALID_THEME_STYLES.has(Store.settings.themeStyle) ? Store.settings.themeStyle : 'pure-white';
+    const accent = VALID_ACCENT_COLORS.has(Store.settings.accentColor) ? Store.settings.accentColor : 'sage';
+    const root = document.documentElement;
+    root.setAttribute('data-theme', isDark ? 'dark' : 'light');
+    root.setAttribute('data-style', style);
+    root.setAttribute('data-accent', accent);
+    Bridge.call('setTheme', { dark: isDark, style, accent });
   }
 
   function applyLayoutSettings() {

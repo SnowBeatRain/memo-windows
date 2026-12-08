@@ -23,6 +23,8 @@ namespace MemoV2
         readonly Action<string, bool> onSave;
         readonly float s;
         bool dark;
+        string styleName = "pure-white";
+        string accentName = "sage";
 
         public bool HasDraft { get { return !string.IsNullOrWhiteSpace(txtBox.Text); } }
 
@@ -39,7 +41,7 @@ namespace MemoV2
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
             ClientSize = new Size(S(360), S(245));
-            BackColor = Color.FromArgb(255, 253, 245);
+            BackColor = Color.FromArgb(248, 245, 235);
             Font = new Font("Microsoft YaHei UI", 10f);
             KeyPreview = true;
             if (icon != null) Icon = icon;
@@ -48,21 +50,21 @@ namespace MemoV2
             {
                 Dock = DockStyle.Top,
                 Height = S(4),
-                BackColor = Color.FromArgb(245, 184, 0)
+                BackColor = Color.FromArgb(133, 148, 131)
             };
 
             this.bottomBar = new Panel
             {
                 Dock = DockStyle.Bottom,
                 Height = S(42),
-                BackColor = Color.FromArgb(248, 246, 238),
+                BackColor = Color.FromArgb(236, 232, 221),
                 Padding = new Padding(S(10), S(6), S(10), S(6))
             };
 
             this.tip = new Label
             {
                 Text = "Ctrl+Enter 保存 · Esc 隐藏",
-                ForeColor = Color.FromArgb(142, 142, 147),
+                ForeColor = Color.FromArgb(108, 112, 104),
                 Font = new Font("Microsoft YaHei UI", 8.5f),
                 Dock = DockStyle.Left,
                 AutoSize = false,
@@ -76,12 +78,12 @@ namespace MemoV2
                 Dock = DockStyle.Right,
                 Width = S(84),
                 FlatStyle = FlatStyle.Flat,
-                BackColor = Color.White,
-                ForeColor = Color.FromArgb(60, 60, 67),
+                BackColor = Color.FromArgb(250, 248, 240),
+                ForeColor = Color.FromArgb(43, 46, 42),
                 Font = new Font("Microsoft YaHei UI", 8.5f),
                 Cursor = Cursors.Hand
             };
-            btnOpenMain.FlatAppearance.BorderColor = Color.FromArgb(215, 215, 220);
+            btnOpenMain.FlatAppearance.BorderColor = Color.FromArgb(212, 206, 192);
             btnOpenMain.Click += delegate { CommitNote(true); };
 
             Panel gap = new Panel { Dock = DockStyle.Right, Width = S(6) };
@@ -92,8 +94,8 @@ namespace MemoV2
                 Dock = DockStyle.Right,
                 Width = S(68),
                 FlatStyle = FlatStyle.Flat,
-                BackColor = Color.FromArgb(245, 184, 0),
-                ForeColor = Color.FromArgb(29, 29, 31),
+                BackColor = Color.FromArgb(100, 119, 98),
+                ForeColor = Color.FromArgb(250, 248, 242),
                 Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold),
                 Cursor = Cursors.Hand
             };
@@ -117,8 +119,8 @@ namespace MemoV2
                 AcceptsReturn = true,
                 WordWrap = true,
                 BorderStyle = BorderStyle.None,
-                BackColor = Color.FromArgb(255, 253, 245),
-                ForeColor = Color.FromArgb(29, 29, 31),
+                BackColor = Color.FromArgb(248, 245, 235),
+                ForeColor = Color.FromArgb(43, 46, 42),
                 Font = new Font("Microsoft YaHei UI", 10.5f),
                 ScrollBars = ScrollBars.None,
                 Dock = DockStyle.Fill
@@ -165,9 +167,11 @@ namespace MemoV2
             ApplyTitleBarTheme();
         }
 
-        public void SetTheme(bool darkTheme)
+        public void SetTheme(bool darkTheme, string style = "pure-white", string accent = "sage")
         {
             this.dark = darkTheme;
+            if (!string.IsNullOrEmpty(style)) this.styleName = style;
+            if (!string.IsNullOrEmpty(accent)) this.accentName = accent;
             ApplyTheme();
             if (IsHandleCreated) ApplyTitleBarTheme();
         }
@@ -181,8 +185,76 @@ namespace MemoV2
                     DwmSetWindowAttribute(Handle, 19, ref val, sizeof(int));
                 int round = 2;
                 DwmSetWindowAttribute(Handle, 33, ref round, sizeof(int));
+                if (!SystemInformation.HighContrast)
+                {
+                    Color cap;
+                    if (dark)
+                    {
+                        cap = styleName == "stationery" ? Color.FromArgb(29, 33, 29)
+                            : styleName == "sage" ? Color.FromArgb(25, 33, 26)
+                            : styleName == "warm-paper" ? Color.FromArgb(34, 32, 29)
+                            : Color.FromArgb(27, 28, 29);
+                    }
+                    else
+                    {
+                        cap = styleName == "stationery" ? Color.FromArgb(236, 232, 221)
+                            : styleName == "sage" ? Color.FromArgb(223, 229, 220)
+                            : styleName == "warm-paper" ? Color.FromArgb(243, 242, 238)
+                            : Color.FromArgb(245, 246, 247);
+                    }
+                    Color txt = dark ? Color.FromArgb(239, 236, 226) : Color.FromArgb(43, 46, 42);
+                    int capRef = cap.R | (cap.G << 8) | (cap.B << 16);
+                    int txtRef = txt.R | (txt.G << 8) | (txt.B << 16);
+                    DwmSetWindowAttribute(Handle, 35, ref capRef, sizeof(int));
+                    DwmSetWindowAttribute(Handle, 36, ref txtRef, sizeof(int));
+                }
             }
             catch { }
+        }
+
+        void ResolveAccent(out Color accentBg, out Color accentFg)
+        {
+            if (dark)
+            {
+                switch (accentName)
+                {
+                    case "sand":
+                        accentBg = Color.FromArgb(219, 182, 110);
+                        accentFg = Color.FromArgb(34, 29, 19);
+                        return;
+                    case "terracotta":
+                        accentBg = Color.FromArgb(212, 108, 78);
+                        accentFg = Color.FromArgb(30, 22, 20);
+                        return;
+                    case "slate":
+                        accentBg = Color.FromArgb(123, 153, 173);
+                        accentFg = Color.FromArgb(22, 28, 32);
+                        return;
+                    default:
+                        accentBg = Color.FromArgb(133, 148, 131);
+                        accentFg = Color.FromArgb(24, 28, 24);
+                        return;
+                }
+            }
+            switch (accentName)
+            {
+                case "sand":
+                    accentBg = Color.FromArgb(229, 194, 125);
+                    accentFg = Color.FromArgb(43, 46, 42);
+                    return;
+                case "terracotta":
+                    accentBg = Color.FromArgb(186, 80, 51);
+                    accentFg = Color.FromArgb(250, 248, 242);
+                    return;
+                case "slate":
+                    accentBg = Color.FromArgb(91, 118, 135);
+                    accentFg = Color.FromArgb(250, 248, 242);
+                    return;
+                default:
+                    accentBg = Color.FromArgb(100, 119, 98);
+                    accentFg = Color.FromArgb(250, 248, 242);
+                    return;
+            }
         }
 
         void ApplyTheme()
@@ -202,21 +274,43 @@ namespace MemoV2
                 btnSave.ForeColor = SystemColors.HighlightText;
                 return;
             }
-            Color bg = dark ? Color.FromArgb(30, 30, 32) : Color.FromArgb(255, 253, 244);
-            Color fg = dark ? Color.FromArgb(245, 245, 247) : Color.FromArgb(29, 29, 31);
-            Color barBg = dark ? Color.FromArgb(38, 38, 41) : Color.FromArgb(248, 245, 234);
-            Color accent = dark ? Color.FromArgb(255, 214, 10) : Color.FromArgb(245, 184, 0);
+            Color bg;
+            Color barBg;
+            if (dark)
+            {
+                bg = styleName == "stationery" ? Color.FromArgb(40, 44, 39)
+                    : styleName == "sage" ? Color.FromArgb(36, 46, 37)
+                    : styleName == "warm-paper" ? Color.FromArgb(44, 41, 37)
+                    : Color.FromArgb(30, 31, 33);
+                barBg = styleName == "stationery" ? Color.FromArgb(31, 35, 30)
+                    : styleName == "sage" ? Color.FromArgb(27, 35, 28)
+                    : styleName == "warm-paper" ? Color.FromArgb(36, 33, 30)
+                    : Color.FromArgb(27, 28, 29);
+            }
+            else
+            {
+                bg = styleName == "stationery" || styleName == "sage" ? Color.FromArgb(248, 245, 235)
+                    : styleName == "warm-paper" ? Color.FromArgb(253, 253, 251)
+                    : Color.White;
+                barBg = styleName == "stationery" ? Color.FromArgb(236, 232, 221)
+                    : styleName == "sage" ? Color.FromArgb(223, 229, 220)
+                    : styleName == "warm-paper" ? Color.FromArgb(243, 242, 238)
+                    : Color.FromArgb(245, 246, 247);
+            }
+            Color fg = dark ? Color.FromArgb(240, 239, 234) : Color.FromArgb(35, 38, 36);
+            Color accentBg, accentFg;
+            ResolveAccent(out accentBg, out accentFg);
             BackColor = bg;
             txtBox.BackColor = bg;
             txtBox.ForeColor = fg;
             bottomBar.BackColor = barBg;
-            tip.ForeColor = dark ? Color.FromArgb(168, 168, 174) : Color.FromArgb(128, 128, 134);
-            accentBar.BackColor = accent;
-            btnSave.BackColor = accent;
-            btnSave.ForeColor = Color.FromArgb(29, 29, 31);
-            btnOpenMain.BackColor = dark ? Color.FromArgb(52, 52, 56) : Color.White;
-            btnOpenMain.ForeColor = dark ? Color.FromArgb(235, 235, 240) : Color.FromArgb(60, 60, 67);
-            btnOpenMain.FlatAppearance.BorderColor = dark ? Color.FromArgb(78, 78, 84) : Color.FromArgb(215, 215, 220);
+            tip.ForeColor = dark ? Color.FromArgb(153, 158, 148) : Color.FromArgb(108, 112, 104);
+            accentBar.BackColor = accentBg;
+            btnSave.BackColor = accentBg;
+            btnSave.ForeColor = accentFg;
+            btnOpenMain.BackColor = dark ? Color.FromArgb(48, 52, 50) : (styleName == "pure-white" ? Color.White : Color.FromArgb(250, 248, 240));
+            btnOpenMain.ForeColor = dark ? Color.FromArgb(225, 224, 214) : Color.FromArgb(58, 62, 56);
+            btnOpenMain.FlatAppearance.BorderColor = dark ? Color.FromArgb(74, 80, 76) : Color.FromArgb(210, 212, 210);
         }
 
         public void PopupAtCorner()

@@ -139,21 +139,36 @@ try {
       ed.dispatchEvent(new Event('input', { bubbles: true }));
     });
 
-    // Settings modal opens and switches categories
+    // Settings modal opens, defaults to pure-white + sage, switches theme style & accent color, and switches categories
+    assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-style')), 'pure-white');
+    assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-accent')), 'sage');
+    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('#editorpane')).backgroundColor), 'rgb(255, 255, 255)');
     await page.click('#btn-settings');
     await page.locator('.settings-sheet').waitFor();
+    await page.locator('input[name="settings-style"][value="stationery"]').evaluate(el => el.click());
+    assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-style')), 'stationery');
+    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('#editorpane')).backgroundColor), 'rgb(248, 245, 235)');
+    await page.locator('input[name="settings-style"][value="sage"]').evaluate(el => el.click());
+    await page.locator('input[name="settings-accent"][value="terracotta"]').evaluate(el => el.click());
+    await page.locator('input[name="settings-theme"][value="dark"]').evaluate(el => el.click());
+    assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-style')), 'sage');
+    assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-accent')), 'terracotta');
+    assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-theme')), 'dark');
     await page.click('#settings-tab-quick');
     await page.locator('#settings-panel-quick:not([hidden])').waitFor();
     await page.click('#settings-tab-privacy');
     await page.locator('#settings-panel-privacy:not([hidden])').waitFor();
     await page.click('.settings-sheet .modal-btn.primary');
 
-    // Reload persistence verification
+    // Reload persistence verification (note + theme style/accent/mode)
     await page.waitForTimeout(1300);
     await page.reload();
     await page.locator('#notelist .note-item').first().waitFor();
     const listText = await page.locator('#notelist').textContent();
     assert.match(listText || '', /E2E 回归测试笔记/);
+    assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-style')), 'sage');
+    assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-accent')), 'terracotta');
+    assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-theme')), 'dark');
 
     await context.close();
   }
@@ -181,9 +196,9 @@ try {
         pinned: false,
         sealed: false,
         autoSortChecklist: true,
-        note: { id: 'n1', title: '测试便签', html: '<h1>测试便签</h1><ul class="checklist"><li data-checked="false">买牛奶</li></ul>', color: 'butter', editable: true, ackSeq: 0 },
+        note: { id: 'n1', title: '测试便签', html: '<h1>测试便签</h1><ul class="checklist"><li data-checked="false">买牛奶</li></ul>', color: 'auto', editable: true, ackSeq: 0 },
         notes: [
-          { id: 'n1', title: '测试便签', preview: '买牛奶', color: 'butter', pinned: true, todoDone: 0, todoTotal: 1 },
+          { id: 'n1', title: '测试便签', preview: '买牛奶', color: 'auto', pinned: true, todoDone: 0, todoTotal: 1 },
           { id: 'n2', title: '第二条便签', preview: '键盘切换验证', color: 'mint', pinned: true, todoDone: 0, todoTotal: 0 },
         ],
       });
@@ -201,6 +216,21 @@ try {
     const edits = await page.evaluate(() => window.__sent.filter(m => m.type === 'editHtml'));
     assert.ok(edits.length >= 1);
     assert.match(edits[edits.length - 1].html, /补充一条/);
+
+    // Verify sticky note in default 'auto' mode live-syncs background & accent with main app theme
+    assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-sticky-color')), 'auto');
+    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.st-card')).backgroundColor), 'rgb(255, 255, 255)');
+    await page.evaluate(() => {
+      window.__emitHost({ type: 'theme', dark: false, style: 'stationery', accent: 'terracotta' });
+    });
+    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.st-card')).backgroundColor), 'rgb(248, 245, 235)');
+    await page.evaluate(() => {
+      window.__emitHost({ type: 'theme', dark: true, style: 'sage', accent: 'terracotta' });
+    });
+    assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-theme')), 'dark');
+    assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-style')), 'sage');
+    assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-accent')), 'terracotta');
+    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.st-card')).backgroundColor), 'rgb(36, 46, 37)');
 
     // Verify color popover activates window for Escape support
     await page.click('#st-color');

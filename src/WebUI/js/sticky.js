@@ -31,16 +31,17 @@
   const hintEl = q('#st-hint');
 
   const COLORS = [
-    { id: 'butter',   name: '经典暖黄', swatch: '#F5C431' },
-    { id: 'paper',    name: '极简纯白', swatch: '#EAE8E1' },
-    { id: 'mint',     name: '薄荷清绿', swatch: '#3CB87E' },
-    { id: 'sky',      name: '晴空浅蓝', swatch: '#4B96F3' },
-    { id: 'lavender', name: '柔雾淡紫', swatch: '#966BE8' },
-    { id: 'rose',     name: '樱花浅粉', swatch: '#E86186' },
+    { id: 'auto',     name: '跟随备忘录主题', swatch: 'var(--accent-fill)' },
+    { id: 'paper',    name: '纯净纯白',       swatch: '#FFFFFF' },
+    { id: 'butter',   name: '暖沙黄',         swatch: '#E5C27D' },
+    { id: 'mint',     name: '鼠尾草绿',       swatch: '#859483' },
+    { id: 'sky',      name: '雾霾灰蓝',       swatch: '#7B96A8' },
+    { id: 'lavender', name: '烟熏丁香',       swatch: '#9B84AD' },
+    { id: 'rose',     name: '赤陶暖粉',       swatch: '#C85A3B' },
   ];
 
   let currentNoteId = null;
-  let currentColor = 'butter';
+  let currentColor = 'auto';
   let currentPinned = false;
   let prevExpanded = false;
   let openingFocusUntil = 0;
@@ -302,7 +303,7 @@
   }
 
   function applyColor(color) {
-    currentColor = COLORS.some(c => c.id === color) ? color : 'butter';
+    currentColor = COLORS.some(c => c.id === color) ? color : 'auto';
     document.documentElement.setAttribute('data-sticky-color', currentColor);
   }
 
@@ -331,7 +332,7 @@
     const ackSeq = typeof n.ackSeq === 'number' ? n.ackSeq : -1;
     const localEditInFlight = !switchedNote && (sendTimer || ackSeq < editSeq) && document.activeElement === ed;
 
-    applyColor(n.color || 'butter');
+    applyColor(n.color || 'auto');
     if (!localEditInFlight) titleEl.textContent = n.title || '桌面便利贴';
 
     const lockedBlocked = !!m.sealed || !!n.lockedBlocked;
@@ -589,8 +590,8 @@
     for (const c of COLORS) {
       pop.appendChild(h('button', {
         type: 'button',
-        class: 'st-swatch' + (c.id === currentColor ? ' active' : ''),
-        style: { background: c.swatch },
+        class: 'st-swatch' + (c.id === 'auto' ? ' is-auto' : '') + (c.id === currentColor ? ' active' : ''),
+        style: c.id === 'auto' ? null : { background: c.swatch },
         'aria-label': c.name,
         'data-tip': c.name,
         onclick: () => {
@@ -975,7 +976,11 @@
     host.addEventListener('message', ev => {
       const m = ev.data;
       if (!m || typeof m !== 'object') return;
-      if (m.type === 'theme') document.documentElement.setAttribute('data-theme', m.dark ? 'dark' : 'light');
+      if (m.type === 'theme') {
+        document.documentElement.setAttribute('data-theme', m.dark ? 'dark' : 'light');
+        if (m.style) document.documentElement.setAttribute('data-style', String(m.style));
+        if (m.accent) document.documentElement.setAttribute('data-accent', String(m.accent));
+      }
       else if (m.type === 'state') onState(m);
       else if (m.type === 'status') onStatus(!!m.saved);
       else if (m.type === 'imageSaved') onImageSaved(m);

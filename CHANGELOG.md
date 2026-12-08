@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.0.12] - 2026-12-08
+
+### Theme System, Morandi Palette & New App Icon
+- Introduced a brand-new flat vector desktop app icon (`assets/memo-icon.svg`, `src/WebUI/assets/memo-icon.svg`) and 7-size multi-resolution Windows icon (`assets/memo.ico`, 16–256px) featuring a matte sage green squircle (`#859483`), creamy ivory note page (`#F8F5EB`) with folded corner (`#EAE4D3`) and terracotta ribbon bookmark (`#C85A3B`), and a tilted warm sand-yellow sticky note (`#E5C27D` / `#DBB66E`); synced automatically in builds and embedded in Settings About, empty states, and HTML favicons.
+- Redesigned the light and dark visual theme system with four selectable **Theme Styles** — **Pure White** (`pure-white`, new default), **Soft Off-White** (`warm-paper`), **Stationery Ivory** (`stationery`), and **Sage Forest** (`sage`) — plus four Morandi **Accent Colors** (**Sage Green**, **Warm Sand**, **Terracotta**, **Slate Blue**) with live preview cards and WCAG AA contrast across light, dark, and high-contrast modes.
+- Retuned text highlights, attachment semantic badges, sketch canvas inks, Settings category badges, and standalone HTML exports into a cohesive low-saturation Morandi stationery palette.
+
+### Synchronized Desktop Sticky Notes & Native Windows Chrome
+- Added default **Follow Main Theme (`auto`)** mode for Desktop Sticky Notes so note backgrounds, headers, top strips, checkboxes, drawers, and screen-edge handles automatically stay in sync with the main app's Light/Dark mode, Theme Style, and Accent Color while retaining 6 manual per-note Morandi paper overrides (Pure White, Warm Sand, Sage, Slate, Mauve, Terracotta).
+- Added seamless one-time settings migration (`themeSyncVersion = 2`) for existing local stores so upgrades automatically adopt the Pure White default and synchronized sticky theme without overwriting future user choices.
+- Synced native Windows surfaces with the active theme: Windows 11 DWM titlebar caption/text tinting (`MainForm`, `QuickNoteForm`), theme-aware Light/Dark `TrayMenuRenderer`, `DesktopNoteForm` edge-handle palettes, and updated `Setup` / `Uninstall` dialogs.
+
 ## [0.0.11] - 2026-12-08
 
 ### Architecture, Security & Reliability

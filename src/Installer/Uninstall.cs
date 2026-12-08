@@ -232,7 +232,7 @@ namespace MemoUninstaller
             MinimizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
             ClientSize = new Size(S(440), S(215));
-            BackColor = Color.White;
+            BackColor = Color.FromArgb(248, 245, 235);
             Font = new Font("Microsoft YaHei UI", 9.5f);
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
@@ -240,6 +240,7 @@ namespace MemoUninstaller
             {
                 Text = "确定要卸载「备忘录」吗？",
                 Font = new Font("Microsoft YaHei UI", 12f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(43, 46, 42),
                 Location = new Point(S(24), S(22)),
                 AutoSize = true
             };
@@ -247,7 +248,7 @@ namespace MemoUninstaller
             Label sub = new Label
             {
                 Text = "卸载将移除桌面与开始菜单快捷方式及程序文件。\r\n默认情况下，您记录的所有备忘录和图片都会安全保留。",
-                ForeColor = Color.FromArgb(99, 99, 102),
+                ForeColor = Color.FromArgb(91, 96, 89),
                 Location = new Point(S(24), S(56)),
                 Size = new Size(S(392), S(44))
             };
@@ -255,7 +256,7 @@ namespace MemoUninstaller
             chkData = new CheckBox
             {
                 Text = string.IsNullOrEmpty(dataDir) ? "同时删除个人备忘录数据" : ("同时删除个人备忘录数据 (" + dataDir + ")"),
-                ForeColor = Color.FromArgb(215, 0, 21),
+                ForeColor = Color.FromArgb(179, 72, 50),
                 Location = new Point(S(26), S(112)),
                 Size = new Size(S(390), S(36)),
                 Checked = false,
@@ -267,9 +268,13 @@ namespace MemoUninstaller
                 Text = "取消",
                 Location = new Point(S(236), S(162)),
                 Size = new Size(S(84), S(34)),
-                FlatStyle = FlatStyle.System,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(250, 248, 240),
+                ForeColor = Color.FromArgb(43, 46, 42),
+                Cursor = Cursors.Hand,
                 DialogResult = DialogResult.Cancel
             };
+            btnCancel.FlatAppearance.BorderColor = Color.FromArgb(206, 200, 184);
 
             Button btnOk = new Button
             {
@@ -277,11 +282,13 @@ namespace MemoUninstaller
                 Location = new Point(S(330), S(162)),
                 Size = new Size(S(88), S(34)),
                 FlatStyle = FlatStyle.Flat,
-                BackColor = Color.FromArgb(215, 0, 21),
-                ForeColor = Color.White,
+                BackColor = Color.FromArgb(194, 83, 56),
+                ForeColor = Color.FromArgb(250, 248, 242),
+                Cursor = Cursors.Hand,
                 Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold)
             };
             btnOk.FlatAppearance.BorderSize = 0;
+            btnOk.FlatAppearance.MouseOverBackColor = Color.FromArgb(172, 68, 44);
             btnOk.Click += delegate
             {
                 if (chkData.Checked)

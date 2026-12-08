@@ -293,6 +293,8 @@ const Store = (function () {
 
   const DEFAULT_SETTINGS = {
     theme: 'system',
+    themeStyle: 'pure-white',
+    accentColor: 'sage',
     sortBy: 'edited',
     sortDir: 'desc',
     groupByDate: true,
@@ -311,7 +313,8 @@ const Store = (function () {
     desktopNoteId: null,
     desktopStickyIds: [],
     desktopStickyPinned: false,
-    desktopPendingColor: 'butter',
+    desktopPendingColor: 'auto',
+    themeSyncVersion: 2,
   };
 
   function rebuildIndexes() {
@@ -328,7 +331,7 @@ const Store = (function () {
     const now = Date.now();
     const welcomeHtml = [
       '<h1>欢迎使用备忘录</h1>',
-      '<div>这是一份完全保存在本机的 iOS 风格备忘录，支持富文本、清单、折叠章节、数学计算与密码锁定。 #使用指南</div>',
+      '<div>这是一份完全保存在本机的离线手账备忘录，支持富文本、清单、折叠章节、数学计算、桌面便利贴与密码锁定。 #使用指南</div>',
       '<h2>常用功能速览</h2>',
       '<ul class="checklist">',
       '<li data-checked="true">点击圆圈勾选待办事项（已勾选项可自动沉底）</li>',
@@ -633,6 +636,14 @@ const Store = (function () {
       await persistNow(true);
     } else {
       data.settings = Object.assign({}, DEFAULT_SETTINGS, data.settings || {});
+      if ((Number(data.settings.themeSyncVersion) || 0) < 2) {
+        if (data.settings.themeStyle === 'stationery') data.settings.themeStyle = 'pure-white';
+        if (data.settings.desktopPendingColor === 'butter') data.settings.desktopPendingColor = 'auto';
+        for (const n of data.notes || []) {
+          if (n && n.stickyColor === 'butter') n.stickyColor = 'auto';
+        }
+        data.settings.themeSyncVersion = 2;
+      }
       if (!data.folders || !data.folders.find(f => f.id === 'notes')) {
         data.folders = [{ id: 'notes', name: '备忘录', parentId: null, system: true }].concat(data.folders || []);
       }

@@ -48,6 +48,7 @@ namespace MemoV2
 
         readonly WebView2 webView;
         readonly NotifyIcon trayIcon;
+        readonly TrayMenuRenderer trayRenderer = new TrayMenuRenderer();
         readonly System.Windows.Forms.Timer closeSaveTimeout = new System.Windows.Forms.Timer { Interval = 5000 };
 
         QuickNoteForm quickForm;
@@ -68,6 +69,8 @@ namespace MemoV2
         bool closeToTray = true;
         CoreWebView2Environment webEnv;
         bool darkTheme;
+        string themeStyle = "pure-white";
+        string themeAccent = "sage";
         bool allowRealExit = false;
         bool hotkeyRegistered = false;
         string activeHotkeySpec = "ctrl+alt+n";
@@ -96,7 +99,7 @@ namespace MemoV2
             this.MinimumSize = new Size(Scale(800), Scale(500));
             this.Size = new Size(Scale(1180), Scale(750));
             this.StartPosition = FormStartPosition.CenterScreen;
-            this.BackColor = Color.FromArgb(242, 242, 247);
+            this.BackColor = Color.White;
 
             Icon appIcon = null;
             try { appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); this.Icon = appIcon; } catch { }
@@ -105,7 +108,7 @@ namespace MemoV2
 
             ContextMenuStrip trayMenu = new TrayMenu(Scale(6))
             {
-                Renderer = new TrayMenuRenderer(),
+                Renderer = this.trayRenderer,
                 Font = SystemFonts.MenuFont,
                 ShowItemToolTips = false,
                 ShowImageMargin = false,
@@ -154,7 +157,7 @@ namespace MemoV2
 
             this.webView = new WebView2();
             this.webView.Dock = DockStyle.Fill;
-            this.webView.DefaultBackgroundColor = Color.FromArgb(255, 242, 242, 247);
+            this.webView.DefaultBackgroundColor = Color.White;
             this.Controls.Add(this.webView);
 
             this.closeSaveTimeout.Tick += OnCloseSaveTimeout;
@@ -265,7 +268,7 @@ namespace MemoV2
                     if (openInMain) RestoreMainWindow();
                 });
             }
-            this.quickForm.SetTheme(darkTheme);
+            this.quickForm.SetTheme(darkTheme, themeStyle, themeAccent);
             this.quickForm.PopupAtCorner();
         }
 
@@ -334,7 +337,7 @@ namespace MemoV2
             });
             try
             {
-                form.SetTheme(darkTheme);
+                form.SetTheme(darkTheme, themeStyle, themeAccent);
                 form.Present(desktopLayout, desktopPinned);
                 desktopNote = form;
             }
@@ -652,10 +655,17 @@ namespace MemoV2
                 case "setTheme":
                 {
                     bool dark = p.ContainsKey("dark") && Convert.ToBoolean(p["dark"]);
-                    ApplyWindowTheme(dark);
+                    string style = p.ContainsKey("style") && p["style"] != null ? Convert.ToString(p["style"]) : themeStyle;
+                    string accent = p.ContainsKey("accent") && p["accent"] != null ? Convert.ToString(p["accent"]) : themeAccent;
+                    if (string.IsNullOrEmpty(style)) style = "pure-white";
+                    if (string.IsNullOrEmpty(accent)) accent = "sage";
                     darkTheme = dark;
-                    if (desktopNote != null) desktopNote.SetTheme(dark);
-                    if (quickForm != null && !quickForm.IsDisposed) quickForm.SetTheme(dark);
+                    themeStyle = style;
+                    themeAccent = accent;
+                    ApplyWindowTheme(dark, style, accent);
+                    trayRenderer.SetTheme(dark, style, accent);
+                    if (desktopNote != null) desktopNote.SetTheme(dark, style, accent);
+                    if (quickForm != null && !quickForm.IsDisposed) quickForm.SetTheme(dark, style, accent);
                     return new Dictionary<string, object>();
                 }
 
@@ -679,7 +689,7 @@ namespace MemoV2
                     if (desktopNote != null && p.ContainsKey("stateJson"))
                     {
                         string stateJson = Convert.ToString(p["stateJson"]);
-                        string color = p.ContainsKey("color") ? Convert.ToString(p["color"]) : "butter";
+                        string color = p.ContainsKey("color") ? Convert.ToString(p["color"]) : "auto";
                         int todoPending = p.ContainsKey("todoPending") ? Convert.ToInt32(p["todoPending"]) : 0;
                         bool pinned = p.ContainsKey("pinned") && Convert.ToBoolean(p["pinned"]);
                         string title = p.ContainsKey("title") ? Convert.ToString(p["title"]) : "";
@@ -1158,14 +1168,79 @@ namespace MemoV2
             }
         }
 
-        void ApplyWindowTheme(bool dark)
+        static int ToColorRef(Color c)
+        {
+            return c.R | (c.G << 8) | (c.B << 16);
+        }
+
+        void ApplyWindowTheme(bool dark, string style, string accent)
         {
             try
             {
                 int val = dark ? 1 : 0;
                 if (DwmSetWindowAttribute(this.Handle, 20, ref val, sizeof(int)) != 0)
                     DwmSetWindowAttribute(this.Handle, 19, ref val, sizeof(int));
-                Color bg = dark ? Color.FromArgb(28, 28, 30) : Color.FromArgb(242, 242, 247);
+
+                Color bg;
+                Color captionBg;
+                Color captionFg;
+                if (dark)
+                {
+                    if (style == "pure-white")
+                    {
+                        bg = Color.FromArgb(30, 31, 33);
+                        captionBg = Color.FromArgb(27, 28, 29);
+                    }
+                    else if (style == "sage")
+                    {
+                        bg = Color.FromArgb(36, 46, 37);
+                        captionBg = Color.FromArgb(25, 33, 26);
+                    }
+                    else if (style == "warm-paper")
+                    {
+                        bg = Color.FromArgb(44, 41, 37);
+                        captionBg = Color.FromArgb(34, 32, 29);
+                    }
+                    else
+                    {
+                        bg = Color.FromArgb(40, 44, 39);
+                        captionBg = Color.FromArgb(29, 33, 29);
+                    }
+                    captionFg = Color.FromArgb(239, 236, 226);
+                }
+                else
+                {
+                    if (style == "pure-white")
+                    {
+                        bg = Color.White;
+                        captionBg = Color.FromArgb(245, 246, 247);
+                    }
+                    else if (style == "sage")
+                    {
+                        bg = Color.FromArgb(248, 245, 235);
+                        captionBg = Color.FromArgb(223, 229, 220);
+                    }
+                    else if (style == "warm-paper")
+                    {
+                        bg = Color.FromArgb(253, 253, 251);
+                        captionBg = Color.FromArgb(243, 242, 238);
+                    }
+                    else
+                    {
+                        bg = Color.FromArgb(248, 245, 235);
+                        captionBg = Color.FromArgb(236, 232, 221);
+                    }
+                    captionFg = Color.FromArgb(43, 46, 42);
+                }
+
+                if (!SystemInformation.HighContrast)
+                {
+                    int capRef = ToColorRef(captionBg);
+                    int txtRef = ToColorRef(captionFg);
+                    DwmSetWindowAttribute(this.Handle, 35, ref capRef, sizeof(int));
+                    DwmSetWindowAttribute(this.Handle, 36, ref txtRef, sizeof(int));
+                }
+
                 this.BackColor = bg;
                 this.webView.DefaultBackgroundColor = Color.FromArgb(255, bg.R, bg.G, bg.B);
             }

@@ -25,11 +25,11 @@ const Editor = (function () {
   let selRaf = 0;
 
   const HL_COLORS = [
-    { id: 'purple', name: '紫色' },
-    { id: 'pink',   name: '粉色' },
-    { id: 'orange', name: '橙色' },
-    { id: 'mint',   name: '薄荷色' },
-    { id: 'blue',   name: '蓝色' },
+    { id: 'purple', name: '烟熏紫' },
+    { id: 'pink',   name: '赤陶粉' },
+    { id: 'orange', name: '暖沙黄' },
+    { id: 'mint',   name: '鼠尾草绿' },
+    { id: 'blue',   name: '雾霾蓝' },
   ];
 
   const ASSIGN_LINE_RE = /^\s*([\p{L}_][\p{L}\p{N}_]*)\s*=\s*([^=]+?)\s*$/u;

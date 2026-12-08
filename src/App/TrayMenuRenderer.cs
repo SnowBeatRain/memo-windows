@@ -20,14 +20,43 @@ namespace MemoV2
 
     internal sealed class TrayMenuRenderer : ToolStripRenderer
     {
+        bool dark;
+        string styleName = "pure-white";
+        string accentName = "sage";
+
+        public void SetTheme(bool darkTheme, string style = "pure-white", string accent = "sage")
+        {
+            this.dark = darkTheme;
+            if (!string.IsNullOrEmpty(style)) this.styleName = style;
+            if (!string.IsNullOrEmpty(accent)) this.accentName = accent;
+        }
+
         protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
         {
-            e.Graphics.Clear(SystemInformation.HighContrast ? SystemColors.Menu : Color.FromArgb(255, 254, 250));
+            Color bg;
+            if (SystemInformation.HighContrast) bg = SystemColors.Menu;
+            else if (dark)
+            {
+                bg = styleName == "stationery" ? Color.FromArgb(35, 39, 34)
+                    : styleName == "sage" ? Color.FromArgb(31, 40, 32)
+                    : styleName == "warm-paper" ? Color.FromArgb(38, 36, 32)
+                    : Color.FromArgb(30, 31, 33);
+            }
+            else
+            {
+                bg = styleName == "stationery" || styleName == "sage" ? Color.FromArgb(248, 245, 235)
+                    : styleName == "warm-paper" ? Color.FromArgb(253, 253, 251)
+                    : Color.White;
+            }
+            e.Graphics.Clear(bg);
         }
 
         protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
         {
-            Color edge = SystemInformation.HighContrast ? SystemColors.MenuText : Color.FromArgb(222, 218, 210);
+            Color edge = SystemInformation.HighContrast
+                ? SystemColors.MenuText
+                : (dark ? Color.FromArgb(62, 66, 64)
+                    : (styleName == "pure-white" ? Color.FromArgb(216, 219, 221) : Color.FromArgb(214, 208, 192)));
             using (Pen pen = new Pen(edge))
                 e.Graphics.DrawRectangle(pen, 0, 0, e.ToolStrip.Width - 1, e.ToolStrip.Height - 1);
         }
@@ -54,13 +83,25 @@ namespace MemoV2
             Color edge = Color.Empty, fill;
             bool pressed = e.Item.Pressed;
             if (SystemInformation.HighContrast) fill = SystemColors.Highlight;
+            else if (dark)
+            {
+                if (e.Item.Name == "quick")
+                {
+                    fill = pressed ? Color.FromArgb(72, 63, 42) : Color.FromArgb(58, 52, 36);
+                    edge = Color.FromArgb(108, 92, 56);
+                }
+                else if (e.Item.Name == "exit")
+                    fill = pressed ? Color.FromArgb(76, 46, 39) : Color.FromArgb(62, 40, 35);
+                else
+                    fill = pressed ? Color.FromArgb(58, 68, 56) : Color.FromArgb(49, 57, 48);
+            }
             else if (e.Item.Name == "quick")
             {
-                fill = pressed ? Color.FromArgb(249, 231, 182) : Color.FromArgb(255, 243, 212);
-                edge = Color.FromArgb(234, 211, 147);
+                fill = pressed ? Color.FromArgb(236, 218, 174) : Color.FromArgb(243, 230, 196);
+                edge = Color.FromArgb(219, 182, 110);
             }
-            else if (e.Item.Name == "exit") fill = pressed ? Color.FromArgb(248, 216, 214) : Color.FromArgb(252, 236, 235);
-            else fill = pressed ? Color.FromArgb(229, 229, 223) : Color.FromArgb(239, 239, 234);
+            else if (e.Item.Name == "exit") fill = pressed ? Color.FromArgb(240, 212, 203) : Color.FromArgb(247, 228, 221);
+            else fill = pressed ? Color.FromArgb(215, 223, 212) : Color.FromArgb(226, 232, 223);
 
             Graphics g = e.Graphics;
             float s = g.DpiX / 96f;
@@ -128,13 +169,15 @@ namespace MemoV2
             bool selected = item.Selected || item.Pressed;
             bool contrast = SystemInformation.HighContrast;
             Color systemInk = selected ? SystemColors.HighlightText : SystemColors.MenuText;
-            Color ink = contrast ? systemInk : Color.FromArgb(29, 29, 31);
-            Color icon = contrast ? systemInk : Color.FromArgb(99, 99, 102);
-            if (!contrast && item.Name == "quick") icon = Color.FromArgb(154, 103, 0);
+            Color ink = contrast ? systemInk : (dark ? Color.FromArgb(239, 236, 226) : Color.FromArgb(43, 46, 42));
+            Color icon = contrast ? systemInk : (dark ? Color.FromArgb(169, 188, 166) : Color.FromArgb(88, 104, 86));
+            if (!contrast && item.Name == "quick") icon = dark ? Color.FromArgb(229, 194, 125) : Color.FromArgb(150, 108, 34);
             if (!contrast && item.Name == "exit")
             {
-                ink = selected ? Color.FromArgb(180, 35, 24) : Color.FromArgb(90, 90, 94);
-                icon = selected ? ink : Color.FromArgb(120, 120, 125);
+                ink = selected
+                    ? (dark ? Color.FromArgb(226, 128, 107) : Color.FromArgb(179, 72, 50))
+                    : (dark ? Color.FromArgb(176, 174, 166) : Color.FromArgb(100, 102, 96));
+                icon = selected ? ink : (dark ? Color.FromArgb(156, 152, 144) : Color.FromArgb(124, 122, 114));
             }
             DrawIcon(g, item, icon, s);
             int right = item.Width - (int)Math.Round(13 * s);
@@ -149,9 +192,15 @@ namespace MemoV2
                     int width = text.Width + (int)Math.Ceiling(12 * s);
                     int height = Math.Max(text.Height, (int)Math.Round(18 * s));
                     Rectangle cap = new Rectangle(right - width, (item.Height - height) / 2, width, height);
-                    Color fill = contrast ? Color.Transparent : selected ? Color.FromArgb(252, 235, 192) : Color.FromArgb(246, 244, 238);
-                    Color edge = contrast ? systemInk : selected ? Color.FromArgb(222, 198, 129) : Color.FromArgb(226, 222, 211);
-                    Color textColor = contrast ? systemInk : selected ? Color.FromArgb(110, 75, 0) : Color.FromArgb(99, 99, 102);
+                    Color fill = contrast ? Color.Transparent : dark
+                        ? (selected ? Color.FromArgb(82, 72, 48) : Color.FromArgb(46, 51, 45))
+                        : (selected ? Color.FromArgb(238, 220, 176) : Color.FromArgb(238, 234, 222));
+                    Color edge = contrast ? systemInk : dark
+                        ? (selected ? Color.FromArgb(128, 110, 68) : Color.FromArgb(72, 78, 70))
+                        : (selected ? Color.FromArgb(208, 174, 106) : Color.FromArgb(214, 208, 192));
+                    Color textColor = contrast ? systemInk : dark
+                        ? (selected ? Color.FromArgb(229, 194, 125) : Color.FromArgb(182, 186, 176))
+                        : (selected ? Color.FromArgb(120, 86, 26) : Color.FromArgb(92, 96, 89));
                     GraphicsState state = g.Save();
                     g.SmoothingMode = SmoothingMode.AntiAlias;
                     RoundedBox(g, cap, 4 * s, fill, edge);
@@ -168,7 +217,10 @@ namespace MemoV2
         {
             int inset = (int)Math.Round(14 * e.Graphics.DpiX / 96f);
             int y = e.Item.Height / 2;
-            using (Pen pen = new Pen(SystemInformation.HighContrast ? SystemColors.MenuText : Color.FromArgb(235, 231, 223)))
+            Color line = SystemInformation.HighContrast
+                ? SystemColors.MenuText
+                : (dark ? Color.FromArgb(58, 64, 56) : Color.FromArgb(224, 218, 204));
+            using (Pen pen = new Pen(line))
                 e.Graphics.DrawLine(pen, inset, y, e.Item.Width - inset, y);
         }
     }

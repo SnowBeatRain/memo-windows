@@ -73,7 +73,7 @@ const DesktopStickySync = (function () {
         id: n.id,
         title: n.title || '新备忘录',
         preview: n.preview || '无附加文本',
-        color: n.stickyColor || 'butter',
+        color: n.stickyColor || 'auto',
         pinned: stickySet.has(n.id),
         todoDone: Number(n.todoDone) || 0,
         todoTotal: Number(n.todoTotal) || 0,
@@ -145,7 +145,7 @@ const DesktopStickySync = (function () {
       const sealed = Store.isFolderSealed('notes');
       const pinnedOnTop = Store.settings.desktopStickyPinned === true;
       let notePayload;
-      let activeColor = Store.settings.desktopPendingColor || 'butter';
+      let activeColor = Store.settings.desktopPendingColor || 'auto';
       let todoPending = 0;
 
       if (!note) {
@@ -164,14 +164,14 @@ const DesktopStickySync = (function () {
           id: note.id,
           title: '桌面便利贴',
           html: '',
-          color: note.stickyColor || 'butter',
+          color: note.stickyColor || 'auto',
           editable: false,
           lockedBlocked: true,
           hint: desktopBlockReason(note),
           ackSeq: ackSeq != null ? ackSeq : desktopAckSeq,
         };
       } else {
-        activeColor = note.stickyColor || 'butter';
+        activeColor = note.stickyColor || 'auto';
         const total = Number(note.todoTotal) || 0;
         const done = Number(note.todoDone) || 0;
         todoPending = Math.max(0, total - done);
@@ -232,7 +232,7 @@ const DesktopStickySync = (function () {
         }
         desktopAckSeq = 0;
         const note = Store.createNote('notes', '<div><br></div>');
-        note.stickyColor = String(msg.color || Store.settings.desktopPendingColor || 'butter');
+        note.stickyColor = String(msg.color || Store.settings.desktopPendingColor || 'auto');
         Store.settings.desktopNoteId = note.id;
         addDesktopStickyId(note.id);
         Store.save();
@@ -248,7 +248,7 @@ const DesktopStickySync = (function () {
           pushDesktopNote(null, true);
         }
       } else if (type === 'setColor') {
-        const color = String(msg.color || 'butter');
+        const color = String(msg.color || 'auto');
         const target = msg.noteId ? Store.getNote(msg.noteId) : getDesktopNote();
         if (target && !target.deletedAt) {
           target.stickyColor = color;
@@ -335,7 +335,7 @@ const DesktopStickySync = (function () {
           if (Store.isFolderSealed('notes')) { pushDesktopNote(null, true); return; }
           if (!htmlToText(html).trim() && !/<img\b/i.test(html)) return;
           note = Store.createNote('notes', html);
-          note.stickyColor = Store.settings.desktopPendingColor || 'butter';
+          note.stickyColor = Store.settings.desktopPendingColor || 'auto';
           Store.settings.desktopNoteId = note.id;
           addDesktopStickyId(note.id);
           created = true;
@@ -376,7 +376,7 @@ const DesktopStickySync = (function () {
         if (text.trim()) {
           if (Store.isFolderSealed('notes')) return;
           const note = Store.createNote('notes', textToHtml(text));
-          note.stickyColor = 'butter';
+          note.stickyColor = 'auto';
           if (!getDesktopNote()) Store.settings.desktopNoteId = note.id;
           addDesktopStickyId(note.id);
           await Store.flushForUpdate();
