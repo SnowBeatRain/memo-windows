@@ -436,7 +436,14 @@ const Editor = (function () {
       if (!readOnly) {
         actions.appendChild(h('button', {
           class: 'tb-btn small', html: icon('trash'), 'data-tip': '移除附件',
-          onclick: (e) => { e.stopPropagation(); card.remove(); emitChange(); },
+          onclick: async (e) => {
+            e.stopPropagation();
+            const owner = currentNote;
+            const ok = await UI.confirm('移除附件？', '“' + name + '”将从这篇备忘录中移除。', '移除', true);
+            if (!ok || readOnly || owner !== currentNote || !card.isConnected) return;
+            card.remove();
+            emitChange();
+          },
         }));
       }
 
@@ -490,7 +497,14 @@ const Editor = (function () {
         }));
         btns.appendChild(h('button', {
           class: 'tb-btn small', html: icon('trash'), 'data-tip': '删除卡片',
-          onclick: (e) => { e.stopPropagation(); lc.remove(); emitChange(); },
+          onclick: async (e) => {
+            e.stopPropagation();
+            const owner = currentNote;
+            const ok = await UI.confirm('删除网页卡片？', '“' + title + '”卡片将从这篇备忘录中删除。', '删除', true);
+            if (!ok || readOnly || owner !== currentNote || !lc.isConnected) return;
+            lc.remove();
+            emitChange();
+          },
         }));
       }
 
@@ -1078,43 +1092,48 @@ const Editor = (function () {
       renderImgFloatBar(img);
       requestAnimationFrame(updateImgFloatBarPos);
     };
-    bar.appendChild(h('button', { type: 'button', text: '大图', 'data-tip': '放大预览 (双击 / 空格)', onclick: () => openImageLightbox(img) }));
+    const iconBtn = (name, label, tip, onclick, cls) => h('button', {
+      type: 'button', class: 'ifb-icon' + (cls ? ' ' + cls : ''), html: icon(name),
+      'aria-label': label, 'data-tip': tip, onclick,
+    });
+    bar.appendChild(iconBtn('expand', '放大预览', '放大预览 (双击 / 空格)', () => openImageLightbox(img)));
     if (!readOnly) {
       const isSm = img.classList.contains('img-sm');
       const isMd = img.classList.contains('img-md');
       const isLg = img.classList.contains('img-lg') || (!isSm && !isMd);
       bar.append(
         h('span', { class: 'ifb-sep' }),
-        h('button', { type: 'button', class: isSm ? 'active' : '', text: '小', 'data-tip': '小图宽度', onclick: () => setSize('img-sm') }),
-        h('button', { type: 'button', class: isMd ? 'active' : '', text: '中', 'data-tip': '适中宽度', onclick: () => setSize('img-md') }),
-        h('button', { type: 'button', class: isLg ? 'active' : '', text: '原', 'data-tip': '原始宽度', onclick: () => setSize('img-lg') })
+        h('div', { class: 'ifb-seg', role: 'group', 'aria-label': '图片显示尺寸' },
+          h('button', { type: 'button', class: isSm ? 'active' : '', text: '小', 'aria-pressed': String(isSm), 'data-tip': '小图宽度', onclick: () => setSize('img-sm') }),
+          h('button', { type: 'button', class: isMd ? 'active' : '', text: '中', 'aria-pressed': String(isMd), 'data-tip': '适中宽度', onclick: () => setSize('img-md') }),
+          h('button', { type: 'button', class: isLg ? 'active' : '', text: '原', 'aria-pressed': String(isLg), 'data-tip': '原始宽度', onclick: () => setSize('img-lg') })
+        )
       );
       if (isSketch) {
         bar.append(
           h('span', { class: 'ifb-sep' }),
-          h('button', { type: 'button', text: '涂鸦', 'data-tip': '继续编辑涂鸦', onclick: () => openSketchModal(img) })
+          iconBtn('sketch', '继续编辑涂鸦', '继续编辑涂鸦', () => openSketchModal(img))
         );
       }
     }
     bar.append(
       h('span', { class: 'ifb-sep' }),
-      h('button', {
-        type: 'button', text: '复制', 'data-tip': '复制图片 (Ctrl+C)',
-        onclick: () => {
-          if (typeof MediaViewer !== 'undefined') MediaViewer.copyImageToClipboard(img);
-        },
+      iconBtn('copy', '复制图片', '复制图片 (Ctrl+C)', () => {
+        if (typeof MediaViewer !== 'undefined') MediaViewer.copyImageToClipboard(img);
       }),
-      h('button', {
-        type: 'button', text: '另存为', 'data-tip': '另存为本地图片',
-        onclick: () => {
-          if (typeof MediaViewer !== 'undefined') MediaViewer.saveMediaAs({ fileName: fn, name: fn || 'image.png', url: img.getAttribute('src') || img.src });
-        },
+      iconBtn('download', '另存为', '另存为本地图片', () => {
+        if (typeof MediaViewer !== 'undefined') MediaViewer.saveMediaAs({ fileName: fn, name: fn || 'image.png', url: img.getAttribute('src') || img.src });
       })
     );
     if (!readOnly) {
-      bar.appendChild(h('button', {
-        type: 'button', class: 'danger', text: '删除', 'data-tip': '删除图片',
-        onclick: () => { img.remove(); clearSelectedImg(); emitChange(); },
+      bar.append(h('span', { class: 'ifb-sep' }), h('button', {
+        type: 'button', class: 'ifb-icon danger', html: icon('trash'), 'aria-label': '删除图片', 'data-tip': '删除图片 (Delete)',
+        onclick: async () => {
+          const owner = currentNote;
+          const ok = await UI.confirm('删除图片？', '这张图片将从这篇备忘录中删除。', '删除', true);
+          if (!ok || readOnly || owner !== currentNote || !img.isConnected) return;
+          img.remove(); clearSelectedImg(); emitChange();
+        },
       }));
     }
     updateImgFloatBarPos();
@@ -1134,10 +1153,18 @@ const Editor = (function () {
   }
 
   /* ---------------- 清单批量操作与段落样式 ---------------- */
-  function checklistBatch(action) {
+  async function checklistBatch(action) {
     if (readOnly) return;
-    const lists = $$('ul.checklist', el);
+    let lists = $$('ul.checklist', el);
     if (!lists.length) { UI.toast('当前备忘录中没有清单'); return; }
+    if (action === 'deleteChecked') {
+      const checkedCount = lists.reduce((n, ul) => n + Array.from(ul.children).filter(li => li.tagName === 'LI' && li.getAttribute('data-checked') === 'true').length, 0);
+      if (!checkedCount) { UI.toast('没有已勾选的项目'); return; }
+      const owner = currentNote;
+      const ok = await UI.confirm('删除已勾选项目？', '将删除当前备忘录中已勾选的 ' + checkedCount + ' 个待办项。', '删除', true);
+      if (!ok || readOnly || owner !== currentNote) return;
+      lists = $$('ul.checklist', el);
+    }
     lists.forEach(ul => {
       const items = Array.from(ul.children).filter(c => c.tagName === 'LI');
       if (action === 'checkAll') items.forEach(li => li.setAttribute('data-checked', 'true'));
@@ -1795,7 +1822,12 @@ const Editor = (function () {
         { label: '适中', checked: img.classList.contains('img-md'), action: () => { img.className = 'img-md sel'; emitChange(); renderImgFloatBar(img); } },
         { label: '原始宽度', checked: img.classList.contains('img-lg') || (!img.classList.contains('img-sm') && !img.classList.contains('img-md')), action: () => { img.className = 'img-lg sel'; emitChange(); renderImgFloatBar(img); } },
         { sep: true },
-        { label: '删除图片', icon: 'trash', danger: true, disabled: readOnly, action: () => { img.remove(); clearSelectedImg(); emitChange(); } }
+        { label: '删除图片', icon: 'trash', danger: true, disabled: readOnly, action: async () => {
+          const owner = currentNote;
+          const ok = await UI.confirm('删除图片？', '这张图片将从这篇备忘录中删除。', '删除', true);
+          if (!ok || readOnly || owner !== currentNote || !img.isConnected) return;
+          img.remove(); clearSelectedImg(); emitChange();
+        } }
       );
       UI.menu(items, e.clientX, e.clientY);
       return;

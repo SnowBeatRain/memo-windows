@@ -283,13 +283,23 @@ const DesktopStickySync = (function () {
           }).catch(() => { });
         }
       } else if (type === 'copyImage') {
+        const reqId = String(msg.reqId || '');
         const postToast = (message) => Bridge.call('postDesktopNoteMessage', {
           messageJson: JSON.stringify({ type: 'toast', message }),
         }).catch(() => { });
+        const postCopyResult = (ok) => {
+          if (!reqId) return;
+          Bridge.call('postDesktopNoteMessage', {
+            messageJson: JSON.stringify({ type: 'copyImageResult', reqId, ok: !!ok }),
+          }).catch(() => { });
+        };
         try {
           const res = await Bridge.call('copyMediaImage', { fileName: String(msg.fileName || ''), base64: String(msg.base64 || '') });
-          postToast(res && res.copied ? '已复制图片到剪贴板' : '复制图片失败');
+          const copied = !!(res && res.copied);
+          postCopyResult(copied);
+          postToast(copied ? '已复制图片到剪贴板' : '复制图片失败');
         } catch (e) {
+          postCopyResult(false);
           postToast('复制图片失败：' + (e && e.message ? e.message : '未知错误'));
         }
       } else if (type === 'saveMediaAs') {

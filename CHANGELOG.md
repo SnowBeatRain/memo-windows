@@ -2,6 +2,23 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.0.13] - 2026-12-08
+
+### Image Lightbox & Floating Image Bar
+- Redesigned the image lightbox bottom dock into grouped icon buttons: prev/next with an `n/N` counter, zoom out/in with min/max disabled states, fit-to-window, rotate left/right (`L` / `Shift+R` / `R`), copy, Save As (`Ctrl+S`), open in system viewer, edit sketch, and jump to note; transforms now animate smoothly and respect `prefers-reduced-motion`.
+- Copy now flashes a check mark only after a confirmed success and only on the image that was copied (no stale check after navigating mid-copy or on failure).
+- Converted the editor's floating image action bar to icon buttons with a segmented Small / Medium / Original size control.
+
+### Delete Confirmations
+- Added confirmation dialogs before deleting checked checklist items (shows the item count), removing a file attachment, deleting a link card, and deleting an image from the floating bar or context menu; dialogs are ignored safely if the user switches notes or the editor becomes read-only meanwhile.
+
+### Desktop Sticky Notes
+- Sticky lightbox copy now waits for a `copyImageResult` acknowledgement (with a 15 s timeout) from the host before showing success.
+- Sticky notes no longer collapse when an owned system dialog (e.g. Save As) takes focus, via owner-chain window matching in `DesktopNoteForm`.
+
+### Tests
+- Added E2E coverage for the new delete confirmations, lightbox dock navigation/rotation/fit, and sticky copy acknowledgements; added a host test for sticky window ownership; E2E fixtures now read the version from `VERSION`.
+
 ## [0.0.12] - 2026-12-08
 
 ### Theme System, Morandi Palette & New App Icon

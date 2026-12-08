@@ -7,6 +7,7 @@ using System.IO.Compression;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using System.Windows.Forms;
 
 namespace MemoV2
 {
@@ -35,6 +36,7 @@ namespace MemoV2
                 Run("AppleNotesImporter Zip Slip defense and local asset boundary", TestAppleNotesImporter);
                 Run("StoreRepository durable save, secureBackup, and empty-store migration", TestStoreRepository);
                 Run("MediaServer data URI export for plain and encrypted images", TestMediaServer);
+                Run("DesktopNoteForm ownership keeps child controls and owned modal dialogs matched", TestDesktopNoteOwnership);
                 Console.WriteLine("ALL HOST TESTS PASSED (" + passed + ")");
                 return 0;
             }
@@ -247,6 +249,32 @@ namespace MemoV2
                 }
             }
             finally { try { Directory.Delete(dir, true); } catch { } }
+        }
+
+        static void TestDesktopNoteOwnership()
+        {
+            using (Form sticky = new Form { ShowInTaskbar = false, FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual, Location = new Point(-32000, -32000), Size = new Size(10, 10) })
+            using (Panel childPanel = new Panel { Dock = DockStyle.Fill })
+            using (Form ownedDlg = new Form { ShowInTaskbar = false, FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual, Location = new Point(-32000, -32000), Size = new Size(10, 10) })
+            using (Form nestedDlg = new Form { ShowInTaskbar = false, FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual, Location = new Point(-32000, -32000), Size = new Size(10, 10) })
+            using (Form otherWin = new Form { ShowInTaskbar = false, FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual, Location = new Point(-32000, -32000), Size = new Size(10, 10) })
+            {
+                sticky.Controls.Add(childPanel);
+                IntPtr stickyHandle = sticky.Handle;
+                IntPtr childHandle = childPanel.Handle;
+                ownedDlg.Owner = sticky;
+                IntPtr ownedHandle = ownedDlg.Handle;
+                nestedDlg.Owner = ownedDlg;
+                IntPtr nestedHandle = nestedDlg.Handle;
+                IntPtr otherHandle = otherWin.Handle;
+
+                Assert(DesktopNoteForm.IsSameOrOwnedWindow(stickyHandle, stickyHandle), "self handle must match");
+                Assert(DesktopNoteForm.IsSameOrOwnedWindow(stickyHandle, childHandle), "child control handle must match");
+                Assert(DesktopNoteForm.IsSameOrOwnedWindow(stickyHandle, ownedHandle), "owned modal dialog must match");
+                Assert(DesktopNoteForm.IsSameOrOwnedWindow(stickyHandle, nestedHandle), "nested owned prompt must match");
+                Assert(!DesktopNoteForm.IsSameOrOwnedWindow(stickyHandle, otherHandle), "unrelated window must not match");
+                Assert(!DesktopNoteForm.IsSameOrOwnedWindow(stickyHandle, IntPtr.Zero), "zero handle must not match");
+            }
         }
     }
 }

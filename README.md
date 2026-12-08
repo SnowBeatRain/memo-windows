@@ -73,10 +73,10 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-installer.ps1
 
 开发版支持 `-Run -DevTools`，可打开 WebView2 开发者工具。版本号来自 [VERSION](VERSION)，调整版本可使用 [bump-version.ps1](scripts/bump-version.ps1)。推送 `v*` 标签会触发 [GitHub 发布流程](.github/workflows/build.yml)。
 
-静默安装时可以分别指定程序和数据目录。以下示例适用于 v0.0.12。
+静默安装时可以分别指定程序和数据目录。以下示例适用于 v0.0.13。
 
 ```powershell
-.\dist\Memo-Windows-Setup-v0.0.12.exe /S "/INSTALLDIR=D:\Apps\备忘录" "/DATADIR=D:\MemoData" /NOLAUNCH
+.\dist\Memo-Windows-Setup-v0.0.13.exe /S "/INSTALLDIR=D:\Apps\备忘录" "/DATADIR=D:\MemoData" /NOLAUNCH
 ```
 
 </details>

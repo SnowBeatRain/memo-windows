@@ -195,13 +195,13 @@ const MediaViewer = (function () {
       // Native Windows clipboard copy (works for both plain and encrypted .memoenc media, zero CORS/canvas taint).
       if (hostHooks && typeof hostHooks.copyImage === 'function') {
         if (fileName && gdiNativeExt) {
-          await hostHooks.copyImage({ fileName });
-          return true;
+          const ok = await hostHooks.copyImage({ fileName });
+          return ok !== false;
         }
         const pngBlob = await fetchImageToPngBlob(src);
         const base64 = await blobToBase64(pngBlob);
-        await hostHooks.copyImage({ base64 });
-        return true;
+        const ok = await hostHooks.copyImage({ base64 });
+        return ok !== false;
       }
 
       if (hasBridge() && Bridge.isWV2) {
@@ -218,6 +218,7 @@ const MediaViewer = (function () {
         const base64 = await blobToBase64(pngBlob);
         const res = await Bridge.call('copyMediaImage', { base64 });
         if (res && res.copied) { UI.toast('已复制图片到剪贴板'); return true; }
+        throw new Error('剪贴板写入未完成');
       }
 
       // Browser preview fallback using CORS-clean fetch + Blob (never draws a tainted cross-origin <img>).
@@ -289,6 +290,21 @@ const MediaViewer = (function () {
   }
 
   /* ---------------- 1. 统一图片灯箱 (Lightbox) ---------------- */
+  function createLightboxButton(spec) {
+    const cls = 'mv-bar-btn' + (spec.icon ? ' is-icon' : '') + (spec.cls ? ' ' + spec.cls : '');
+    const btn = h('button', {
+      type: 'button',
+      class: cls,
+      'data-mv-action': spec.action,
+      'aria-label': spec.label,
+      'data-tip': spec.tip || spec.label,
+      onclick: (e) => { e.stopPropagation(); spec.onClick(); },
+    });
+    if (spec.icon) btn.innerHTML = icon(spec.icon);
+    if (spec.child) btn.appendChild(spec.child);
+    return btn;
+  }
+
   function openImage(items, startIndex, opts) {
     const list = (Array.isArray(items) ? items : [items]).filter(it => it && it.url);
     if (!list.length) return;
@@ -306,6 +322,7 @@ const MediaViewer = (function () {
     let dragStartY = 0;
     let baseTx = 0;
     let baseTy = 0;
+    let copyResetTimer = 0;
     const prevFocus = document.activeElement;
 
     const overlay = h('div', {
@@ -355,65 +372,130 @@ const MediaViewer = (function () {
       onclick: (e) => { e.stopPropagation(); go(idx + 1); },
     });
 
+    const dockCountEl = h('span', { class: 'mv-dock-count', 'aria-live': 'polite' });
     const zoomLabel = h('span', { class: 'mv-zoom-pct', text: '100%' });
-    const mkToolBtn = (label, tip, fn) => h('button', {
-      type: 'button', class: 'mv-bar-btn', text: label, 'data-tip': tip || label,
-      onclick: (e) => { e.stopPropagation(); fn(); },
-    });
 
-    const btnZoomOut = mkToolBtn('−', '缩小 (-)', () => zoomBy(0.8));
-    const btnReset = h('button', {
-      type: 'button', class: 'mv-bar-btn mv-pct-btn', 'data-tip': '重置视图 (0)',
-      onclick: (e) => { e.stopPropagation(); resetTransform(); },
-    }, zoomLabel);
-    const btnZoomIn = mkToolBtn('+', '放大 (+)', () => zoomBy(1.25));
-    const btnRotate = mkToolBtn('旋转', '顺时针旋转 90° (R)', () => { rot = (rot + 90) % 360; applyTransform(); });
-    const copyCurrent = () => {
+    const copyCurrent = async () => {
       if (!errEl.hidden) { UI.toast('图片加载失败，无法复制'); return; }
+      const startIdx = idx;
       const it = list[idx];
-      copyImageToClipboard({ url: it.url, fileName: it.fileName });
+      const ok = await copyImageToClipboard({ url: it.url, fileName: it.fileName });
+      if (ok && overlay.isConnected && idx === startIdx) flashCopyDone();
     };
-    const btnCopy = mkToolBtn('复制', '复制图片 (Ctrl+C)', copyCurrent);
-    const btnSave = mkToolBtn('另存为', '另存为本地图片', () => saveMediaAs(list[idx]));
-    const btnSystem = mkToolBtn('系统打开', '用系统默认查看器打开', () => {
+    const saveCurrent = () => {
       const it = list[idx];
-      if (it.fileName) openMediaFile(it.fileName, it.name || it.fileName);
+      if (!it || (!it.fileName && !it.url)) return;
+      saveMediaAs(it);
+    };
+
+    const btnDockPrev = createLightboxButton({ action: 'prev', icon: 'chevL', label: '上一张', tip: '上一张 (←)', onClick: () => go(idx - 1) });
+    const btnDockNext = createLightboxButton({ action: 'next', icon: 'chevR', label: '下一张', tip: '下一张 (→)', onClick: () => go(idx + 1) });
+
+    const btnZoomOut = createLightboxButton({ action: 'zoom-out', icon: 'zoomOut', label: '缩小', tip: '缩小 (-)', onClick: () => zoomBy(0.8, null, null, true) });
+    const btnReset = createLightboxButton({ action: 'reset', label: '重置视图', tip: '重置视图 (0)', cls: 'mv-pct-btn', child: zoomLabel, onClick: () => resetTransform(false) });
+    const btnZoomIn = createLightboxButton({ action: 'zoom-in', icon: 'zoomIn', label: '放大', tip: '放大 (+)', onClick: () => zoomBy(1.25, null, null, true) });
+    const btnFit = createLightboxButton({ action: 'fit', icon: 'fitScreen', label: '适应窗口', tip: '适应窗口 / 重置 (0)', onClick: () => resetTransform(false) });
+
+    const btnRotateCcw = createLightboxButton({ action: 'rotate-ccw', icon: 'rotateCcw', label: '向左旋转 90°', tip: '向左旋转 90° (Shift+R / L)', onClick: () => rotateBy(-90) });
+    const btnRotateCw = createLightboxButton({ action: 'rotate-cw', icon: 'rotateCw', label: '向右旋转 90°', tip: '向右旋转 90° (R)', onClick: () => rotateBy(90) });
+
+    const btnCopy = createLightboxButton({ action: 'copy', icon: 'copy', label: '复制图片', tip: '复制图片 (Ctrl+C)', onClick: copyCurrent });
+    const btnSave = createLightboxButton({ action: 'save', icon: 'download', label: '另存为', tip: '另存为本地图片 (Ctrl+S)', onClick: saveCurrent });
+    const btnSystem = createLightboxButton({
+      action: 'system', icon: 'external', label: '系统打开', tip: '用系统默认查看器打开',
+      onClick: () => {
+        const it = list[idx];
+        if (it.fileName) openMediaFile(it.fileName, it.name || it.fileName);
+      },
     });
-    const btnSketch = mkToolBtn('编辑涂鸦', '在画板中继续编辑', () => {
-      const it = list[idx];
-      teardown();
-      if (opts.onEditSketch) opts.onEditSketch(it);
+    const btnSketch = createLightboxButton({
+      action: 'sketch', icon: 'sketch', label: '编辑涂鸦', tip: '在画板中继续编辑',
+      onClick: () => {
+        const it = list[idx];
+        teardown();
+        if (opts.onEditSketch) opts.onEditSketch(it);
+      },
     });
-    const btnJump = mkToolBtn('查看备忘录', '跳转到所在备忘录', () => {
-      const it = list[idx];
-      teardown();
-      if (opts.onOpenNote && it.noteId) opts.onOpenNote(it.noteId);
+    const btnJump = createLightboxButton({
+      action: 'jump', icon: 'note', label: '查看备忘录', tip: '跳转到所在备忘录',
+      onClick: () => {
+        const it = list[idx];
+        teardown();
+        if (opts.onOpenNote && it.noteId) opts.onOpenNote(it.noteId);
+      },
     });
 
-    const bottomBar = h('div', { class: 'mv-bottom' },
-      btnZoomOut, btnReset, btnZoomIn,
-      h('span', { class: 'mv-sep' }),
-      btnRotate, btnCopy, btnSave, btnSystem, btnSketch, btnJump
+    const grpNav = h('div', { class: 'mv-group', 'data-mv-group': 'nav' }, btnDockPrev, dockCountEl, btnDockNext);
+    const grpZoom = h('div', { class: 'mv-group', 'data-mv-group': 'zoom' }, btnZoomOut, btnReset, btnZoomIn, btnFit);
+    const grpRotate = h('div', { class: 'mv-group', 'data-mv-group': 'rotate' }, btnRotateCcw, btnRotateCw);
+    const grpActions = h('div', { class: 'mv-group', 'data-mv-group': 'actions' }, btnCopy, btnSave, btnSystem, btnSketch, btnJump);
+
+    const groups = [grpNav, grpZoom, grpRotate, grpActions];
+    const seps = [h('span', { class: 'mv-sep', 'aria-hidden': 'true' }), h('span', { class: 'mv-sep', 'aria-hidden': 'true' }), h('span', { class: 'mv-sep', 'aria-hidden': 'true' })];
+    const bottomBar = h('div', { class: 'mv-bottom', role: 'toolbar', 'aria-label': '图片预览工具栏' },
+      grpNav, seps[0], grpZoom, seps[1], grpRotate, seps[2], grpActions
     );
 
     overlay.append(topBar, stage, prevBtn, nextBtn, bottomBar);
     document.body.appendChild(overlay);
 
-    function applyTransform() {
+    function resetCopyIcon() {
+      clearTimeout(copyResetTimer);
+      copyResetTimer = 0;
+      btnCopy.classList.remove('is-done');
+      btnCopy.innerHTML = icon('copy');
+    }
+
+    function flashCopyDone() {
+      clearTimeout(copyResetTimer);
+      btnCopy.classList.add('is-done');
+      btnCopy.innerHTML = icon('check');
+      copyResetTimer = setTimeout(() => {
+        copyResetTimer = 0;
+        if (!overlay.isConnected) return;
+        btnCopy.classList.remove('is-done');
+        btnCopy.innerHTML = icon('copy');
+      }, 1350);
+    }
+
+    function syncDockLayout() {
+      const showDockNav = list.length > 1 && !opts.compact;
+      const visibleFlags = groups.map((g, i) => (i === 0 ? showDockNav : Array.from(g.children).some(c => !c.hidden)));
+      groups.forEach((g, i) => { g.hidden = !visibleFlags[i]; });
+      for (let i = 0; i < seps.length; i++) {
+        const hasBefore = visibleFlags.slice(0, i + 1).some(Boolean);
+        const hasAfter = visibleFlags.slice(i + 1).some(Boolean);
+        seps[i].hidden = !(hasBefore && hasAfter && visibleFlags[i]);
+      }
+    }
+
+    function applyTransform(animate) {
+      imgEl.classList.toggle('is-smooth', !!animate && !dragging);
       imgEl.style.transform = 'translate3d(' + tx.toFixed(1) + 'px, ' + ty.toFixed(1) + 'px, 0) scale(' + scale.toFixed(3) + ') rotate(' + rot + 'deg)';
       zoomLabel.textContent = Math.round(scale * 100) + '%';
+      const transformed = Math.abs(scale - 1) > 0.02 || (rot % 360) !== 0 || Math.abs(tx) > 1 || Math.abs(ty) > 1;
+      btnZoomOut.disabled = scale <= 0.251;
+      btnZoomIn.disabled = scale >= 4.99;
+      btnFit.classList.toggle('is-active', transformed);
       stage.classList.toggle('is-zoomed', scale > 1.02);
     }
 
-    function resetTransform() {
+    function resetTransform(instant) {
       scale = 1;
       tx = 0;
       ty = 0;
       rot = 0;
-      applyTransform();
+      applyTransform(!instant);
+      updateMeta(list[idx]);
     }
 
-    function zoomBy(factor, clientX, clientY) {
+    function rotateBy(deltaDeg) {
+      rot += deltaDeg;
+      applyTransform(true);
+      updateMeta(list[idx]);
+    }
+
+    function zoomBy(factor, clientX, clientY, animate) {
       const next = Math.max(0.25, Math.min(5, scale * factor));
       if (next === scale) return;
       if (clientX != null && clientY != null) {
@@ -426,20 +508,20 @@ const MediaViewer = (function () {
       }
       scale = next;
       if (scale <= 1.01) { tx = 0; ty = 0; }
-      applyTransform();
+      applyTransform(!!animate);
     }
 
     function toggleDoubleClickZoom(e) {
       if (scale > 1.05) {
         scale = 1; tx = 0; ty = 0;
-        applyTransform();
+        applyTransform(true);
       } else {
         let target = 2;
         if (imgEl.naturalWidth && imgEl.clientWidth) {
           const natScale = imgEl.naturalWidth / imgEl.clientWidth;
           if (natScale > 1.2) target = Math.min(4, natScale);
         }
-        zoomBy(target / scale, e.clientX, e.clientY);
+        zoomBy(target / scale, e.clientX, e.clientY, true);
       }
     }
 
@@ -454,27 +536,34 @@ const MediaViewer = (function () {
     }
 
     function updateMeta(it) {
+      if (!it) return;
       const parts = [];
       if (list.length > 1) parts.push((idx + 1) + ' / ' + list.length);
       if (imgEl.naturalWidth > 0) parts.push(imgEl.naturalWidth + ' × ' + imgEl.naturalHeight);
+      const normRot = ((rot % 360) + 360) % 360;
+      if (normRot !== 0) parts.push(normRot + '°');
       if (it.noteTitle) parts.push('来自：' + it.noteTitle);
       metaEl.textContent = parts.join(' · ');
+      dockCountEl.textContent = (idx + 1) + '/' + list.length;
     }
 
     function renderCurrent() {
       const it = list[idx];
-      resetTransform();
+      resetCopyIcon();
+      resetTransform(true);
       errEl.hidden = true;
       imgEl.hidden = false;
       imgEl.classList.add('is-loading');
       titleEl.textContent = it.name || (it.isSketch ? '手绘涂鸦' : (it.fileName || '图片预览'));
       updateMeta(it);
-      prevBtn.hidden = list.length <= 1;
-      nextBtn.hidden = list.length <= 1;
+      const multi = list.length > 1;
+      prevBtn.hidden = !multi;
+      nextBtn.hidden = !multi;
       btnSave.hidden = !it.fileName && !it.url;
       btnSystem.hidden = !(isNativeHost() && it.fileName);
       btnSketch.hidden = !(it.isSketch && opts.onEditSketch);
       btnJump.hidden = !(opts.onOpenNote && it.noteId);
+      syncDockLayout();
       imgEl.src = it.url;
       preloadAdjacent();
     }
@@ -497,7 +586,7 @@ const MediaViewer = (function () {
 
     stage.addEventListener('wheel', (e) => {
       e.preventDefault();
-      zoomBy(e.deltaY < 0 ? 1.15 : 0.87, e.clientX, e.clientY);
+      zoomBy(e.deltaY < 0 ? 1.15 : 0.87, e.clientX, e.clientY, false);
     }, { passive: false });
 
     imgEl.addEventListener('dblclick', (e) => {
@@ -513,6 +602,7 @@ const MediaViewer = (function () {
       dragStartY = e.clientY;
       baseTx = tx;
       baseTy = ty;
+      imgEl.classList.remove('is-smooth');
       stage.classList.add('is-dragging');
     });
 
@@ -523,7 +613,7 @@ const MediaViewer = (function () {
       if (Math.abs(dx) > 3 || Math.abs(dy) > 3) justDragged = true;
       tx = baseTx + dx;
       ty = baseTy + dy;
-      applyTransform();
+      applyTransform(false);
     };
     const onMouseUp = () => {
       if (!dragging) return;
@@ -533,15 +623,19 @@ const MediaViewer = (function () {
     };
     const onKeyDown = (e) => {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); teardown(); return; }
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'c') {
-        e.preventDefault(); e.stopPropagation(); copyCurrent(); return;
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+        const k = e.key.toLowerCase();
+        if (k === 'c') { e.preventDefault(); e.stopPropagation(); copyCurrent(); return; }
+        if (k === 's') { e.preventDefault(); e.stopPropagation(); saveCurrent(); return; }
       }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.key === 'ArrowLeft') { e.preventDefault(); go(idx - 1); return; }
       if (e.key === 'ArrowRight') { e.preventDefault(); go(idx + 1); return; }
-      if (e.key === '+' || e.key === '=') { e.preventDefault(); zoomBy(1.25); return; }
-      if (e.key === '-') { e.preventDefault(); zoomBy(0.8); return; }
-      if (e.key === '0') { e.preventDefault(); resetTransform(); return; }
-      if (e.key === 'r' || e.key === 'R') { e.preventDefault(); rot = (rot + 90) % 360; applyTransform(); return; }
+      if (e.key === '+' || e.key === '=') { e.preventDefault(); zoomBy(1.25, null, null, true); return; }
+      if (e.key === '-') { e.preventDefault(); zoomBy(0.8, null, null, true); return; }
+      if (e.key === '0') { e.preventDefault(); resetTransform(false); return; }
+      if (e.key === 'r' || e.key === 'R') { e.preventDefault(); rotateBy(e.shiftKey ? -90 : 90); return; }
+      if (e.key === 'l' || e.key === 'L') { e.preventDefault(); rotateBy(-90); return; }
     };
 
     stage.addEventListener('click', (e) => {
@@ -553,6 +647,7 @@ const MediaViewer = (function () {
 
     function teardown() {
       if (!overlay.isConnected) return;
+      clearTimeout(copyResetTimer);
       document.removeEventListener('mousemove', onMouseMove);
       document.removeEventListener('mouseup', onMouseUp);
       document.removeEventListener('keydown', onKeyDown, true);

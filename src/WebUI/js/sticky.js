@@ -68,7 +68,9 @@
   let lastGroupType = null;
   let lastGroupTime = 0;
   const pendingImageSaves = new Map();
+  const pendingCopyReqs = new Map();
   let imgReqSeq = 1;
+  let copyReqSeq = 1;
 
   document.execCommand('defaultParagraphSeparator', false, 'div');
 
@@ -77,7 +79,7 @@
     switcherChev.innerHTML = icon('chevD');
     newBtn.innerHTML = icon('plus');
     pinBtn.innerHTML = icon('pin');
-    openBtn.innerHTML = '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4.5h5.5V10M19.5 4.5L11 13M10 5.5H6.5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V14"/></svg>';
+    openBtn.innerHTML = icon('external');
     collapseBtn.innerHTML = '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/></svg>';
     q('#st-lock-icon').innerHTML = icon('lock');
     q('#st-drawer-search-ic').innerHTML = icon('search');
@@ -644,6 +646,28 @@
     sendCurrentHtml(false, null, true);
   }
 
+  function requestCopyImage(p) {
+    if (!host) return Promise.resolve(false);
+    return new Promise(resolve => {
+      const reqId = 'stcp_' + (copyReqSeq++);
+      const timer = setTimeout(() => {
+        pendingCopyReqs.delete(reqId);
+        resolve(false);
+      }, 15000);
+      pendingCopyReqs.set(reqId, { resolve, timer });
+      post({ type: 'copyImage', reqId, fileName: p.fileName || '', base64: p.base64 || '' });
+    });
+  }
+
+  function onCopyImageResult(m) {
+    const reqId = String(m.reqId || '');
+    const entry = pendingCopyReqs.get(reqId);
+    if (!entry) return;
+    clearTimeout(entry.timer);
+    pendingCopyReqs.delete(reqId);
+    entry.resolve(!!m.ok);
+  }
+
   /* ---------------- 事件绑定 ---------------- */
   function bindEvents() {
     for (const btn of tools.querySelectorAll('button[data-action]')) {
@@ -984,6 +1008,7 @@
       else if (m.type === 'state') onState(m);
       else if (m.type === 'status') onStatus(!!m.saved);
       else if (m.type === 'imageSaved') onImageSaved(m);
+      else if (m.type === 'copyImageResult') onCopyImageResult(m);
       else if (m.type === 'toast' && m.message) UI.toast(String(m.message));
       else if (m.type === 'viewState') {
         updatePinState(!!m.pinned);
@@ -1001,7 +1026,7 @@
   if (typeof MediaViewer !== 'undefined' && host) {
     MediaViewer.configureHost({
       isNative: true,
-      copyImage: (p) => post({ type: 'copyImage', fileName: p.fileName || '', base64: p.base64 || '' }),
+      copyImage: requestCopyImage,
       saveMediaAs: (p) => post({ type: 'saveMediaAs', fileName: p.fileName || '', name: p.name || '', base64: p.base64 || '' }),
       openMediaFile: (p) => post({ type: 'openMediaFile', fileName: p.fileName || '', name: p.name || '' }),
       revealMediaFile: (p) => post({ type: 'revealMediaFile', fileName: p.fileName || '', name: p.name || '' }),

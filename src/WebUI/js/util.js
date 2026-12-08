@@ -105,6 +105,12 @@ const ICON_PATHS = {
   history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3.5 2"/>',
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14.5 14.5 0 0 1 0 18M12 3a14.5 14.5 0 0 0 0 18"/>',
   bolt: '<path d="M13 2.5L4.5 13.5h6.5L10 21.5l9.5-11.5H13z"/>',
+  zoomOut: '<circle cx="10.8" cy="10.8" r="6.5"/><path d="M15.6 15.6L20.5 20.5M8 10.8h5.6"/>',
+  zoomIn: '<circle cx="10.8" cy="10.8" r="6.5"/><path d="M15.6 15.6L20.5 20.5M8 10.8h5.6M10.8 8v5.6"/>',
+  rotateCcw: '<path d="M5.2 8.8a7.5 7.5 0 1 1 1.5 8.5"/><path d="M4.8 4.8v4.4h4.4"/>',
+  rotateCw: '<path d="M18.8 8.8a7.5 7.5 0 1 0-1.5 8.5"/><path d="M19.2 4.8v4.4h-4.4"/>',
+  fitScreen: '<path d="M4.5 9V6a1.5 1.5 0 0 1 1.5-1.5h3M15 4.5h3A1.5 1.5 0 0 1 19.5 6v3M19.5 15v3a1.5 1.5 0 0 1-1.5 1.5h-3M9 19.5H6A1.5 1.5 0 0 1 4.5 18v-3"/>',
+  external: '<path d="M14 4.5h5.5V10M19.5 4.5L11 13M10 5.5H6.5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V14"/>',
 };
 
 function icon(name, cls) {

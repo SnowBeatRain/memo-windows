@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 
 const repoRoot = process.cwd();
 const webDir = join(repoRoot, 'src', 'WebUI');
+const appVersion = readFileSync(join(repoRoot, 'VERSION'), 'utf8').trim();
 
 function resolvePlaywrightPath() {
   const candidates = [
@@ -255,8 +256,22 @@ try {
     assert.equal(insertedImg, 1);
     await page.locator('#st-editor img[data-file="demo.png"]').dblclick();
     await page.locator('.mv-lightbox').waitFor();
-    await page.locator('.mv-bottom button:has-text("复制")').click();
-    await page.locator('.mv-bottom button:has-text("另存为")').click();
+    await page.locator('.mv-bottom [data-mv-action="copy"]').click();
+    await page.waitForTimeout(30);
+    const failedCopyReq = await page.evaluate(() => window.__sent.filter(m => m.type === 'copyImage').pop());
+    assert.ok(failedCopyReq && failedCopyReq.reqId, 'sticky lightbox copy includes reqId');
+    await page.evaluate((reqId) => window.__emitHost({ type: 'copyImageResult', reqId, ok: false }), failedCopyReq.reqId);
+    await page.waitForTimeout(30);
+    assert.equal(await page.locator('.mv-bottom [data-mv-action="copy"]').evaluate(el => el.classList.contains('is-done')), false, 'failed copy must not flash done icon');
+
+    await page.locator('.mv-bottom [data-mv-action="copy"]').click();
+    await page.waitForTimeout(30);
+    const okCopyReq = await page.evaluate(() => window.__sent.filter(m => m.type === 'copyImage').pop());
+    await page.evaluate((reqId) => window.__emitHost({ type: 'copyImageResult', reqId, ok: true }), okCopyReq.reqId);
+    await page.waitForTimeout(30);
+    assert.equal(await page.locator('.mv-bottom [data-mv-action="copy"]').evaluate(el => el.classList.contains('is-done')), true, 'confirmed copy flashes done icon');
+
+    await page.locator('.mv-bottom [data-mv-action="save"]').click();
     const stickyHostActions = await page.evaluate(() => window.__sent.map(m => m.type));
     assert.ok(stickyHostActions.includes('copyImage'), 'sticky lightbox copy routes to host');
     assert.ok(stickyHostActions.includes('saveMediaAs'), 'sticky lightbox saveAs routes to host');
@@ -312,7 +327,7 @@ try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const page = await context.newPage();
     page.on('pageerror', e => pageErrors.push('wv2: ' + e.message));
-    await page.addInitScript(() => {
+    await page.addInitScript((ver) => {
       const listeners = [];
       window.__hostCalls = [];
       let savedStore = null;
@@ -324,7 +339,7 @@ try {
             window.__hostCalls.push(msg);
             let data = { ok: true };
             if (msg.cmd === 'loadStore') {
-              data = { storeJson: savedStore, migratedNotes: [], dataPath: 'C:\\MockMemo', appVersion: '0.0.10' };
+              data = { storeJson: savedStore, migratedNotes: [], dataPath: 'C:\\MockMemo', appVersion: ver };
             } else if (msg.cmd === 'saveStore') {
               savedStore = msg.payload.json;
               data = { ok: true };
@@ -344,7 +359,7 @@ try {
           },
         },
       };
-    });
+    }, appVersion);
     await page.goto(`${baseUrl}/index.html`);
     await page.locator('#editor').waitFor();
 
@@ -375,7 +390,7 @@ try {
     });
     await page.locator('#editor img').first().click();
     await page.locator('.img-float-bar:not([hidden])').waitFor();
-    await page.locator('.img-float-bar button:has-text("复制")').click();
+    await page.locator('.img-float-bar button[aria-label="复制图片"]').click();
     await page.waitForTimeout(100);
     const copyCalls1 = await page.evaluate(() => window.__hostCalls.filter(c => c.cmd === 'copyMediaImage'));
     assert.equal(copyCalls1.length, 1);
@@ -396,7 +411,7 @@ try {
     const png1 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==';
     const png2 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGNg+M8ABYwMCgAf7gP9w4X43AAAAABJRU5ErkJggg==';
     const csvDataUrl = 'data:text/csv;base64,' + Buffer.from('姓名,部门,进度\n张三,研发,90%\n李四,设计,100%', 'utf8').toString('base64');
-    const jsonDataUrl = 'data:application/json;base64,' + Buffer.from('{"app":"Memo","version":"0.0.10","ok":true}', 'utf8').toString('base64');
+    const jsonDataUrl = 'data:application/json;base64,' + Buffer.from(`{"app":"Memo","version":"${appVersion}","ok":true}`, 'utf8').toString('base64');
     const html = [
       '<h1>媒体查看体验测试</h1>',
       `<div><img src="${png1}" data-file="shot1.png" class="img-md"></div>`,
@@ -428,15 +443,27 @@ try {
     const isSmall = await page.locator('#editor img').first().evaluate(el => el.classList.contains('img-sm'));
     assert.equal(isSmall, true);
 
-    // Double-click image -> Lightbox opens, supports next image & zoom & backdrop click close
+    // Double-click image -> Lightbox opens, supports dock prev/next, rotate CCW/CW, zoom, fit reset & backdrop click close
     await page.locator('#editor img').first().dblclick();
     await page.locator('.mv-lightbox').waitFor();
     assert.match((await page.locator('.mv-meta').textContent()) || '', /1 \/ 2/);
+    assert.equal(await page.locator('.mv-dock-count').textContent(), '1/2');
+    await page.locator('.mv-bottom [data-mv-action="next"]').click();
+    assert.match((await page.locator('.mv-meta').textContent()) || '', /2 \/ 2/);
+    assert.equal(await page.locator('.mv-dock-count').textContent(), '2/2');
+    await page.locator('.mv-bottom [data-mv-action="prev"]').click();
+    assert.equal(await page.locator('.mv-dock-count').textContent(), '1/2');
     await page.keyboard.press('ArrowRight');
     assert.match((await page.locator('.mv-meta').textContent()) || '', /2 \/ 2/);
+    await page.locator('.mv-bottom [data-mv-action="rotate-cw"]').click();
+    assert.match((await page.locator('.mv-meta').textContent()) || '', /90°/);
+    await page.locator('.mv-bottom [data-mv-action="rotate-ccw"]').click();
+    assert.doesNotMatch((await page.locator('.mv-meta').textContent()) || '', /90°/);
     await page.keyboard.press('+');
     assert.equal(await page.locator('.mv-zoom-pct').textContent(), '125%');
-    // Click dark stage backdrop even while zoomed closes lightbox
+    await page.locator('.mv-bottom [data-mv-action="fit"]').click();
+    assert.equal(await page.locator('.mv-zoom-pct').textContent(), '100%');
+    // Click dark stage backdrop closes lightbox
     await page.locator('.mv-stage').click({ position: { x: 10, y: 100 } });
     assert.equal(await page.locator('.mv-lightbox').count(), 0);
 
@@ -475,6 +502,69 @@ try {
     await page.locator('.att-mcard').first().click();
     await page.locator('.mv-lightbox').waitFor();
     await page.keyboard.press('Escape');
+
+    await context.close();
+  }
+
+  // 6. Destructive in-note actions require confirmation (delete checked items, remove attachment)
+  {
+    const now = Date.now();
+    const html = [
+      '<h1>删除确认测试</h1>',
+      '<ul class="checklist"><li data-checked="true">已完成一</li><li data-checked="true">已完成二</li><li data-checked="false">未完成</li></ul>',
+      '<div class="att-card" contenteditable="false" data-file="plan.docx" data-url="" data-name="计划书.docx" data-size="2048" data-ext="docx" data-expanded="false"></div>',
+    ].join('');
+    const dataset = JSON.stringify({
+      version: 2,
+      folders: [{ id: 'notes', name: '备忘录', parentId: null, system: true }],
+      notes: [{ id: 'n-confirm', folderId: 'notes', html, created: now, modified: now, deletedAt: null, pinned: false, locked: false }],
+      smartFolders: [],
+      settings: { viewMode: 'list' },
+    });
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    await context.addInitScript(val => localStorage.setItem('memo_v2_store', val), dataset);
+    const page = await context.newPage();
+    page.on('pageerror', e => pageErrors.push('confirm: ' + e.message));
+    await page.goto(`${baseUrl}/index.html`);
+    await page.locator('#editor ul.checklist li').first().waitFor();
+
+    const dialog = page.locator('#modal-layer .modal-back:not(.closing) .modal');
+    const liCount = () => page.locator('#editor ul.checklist li').count();
+    const cardCount = () => page.locator('#editor .att-card').count();
+
+    // Delete checked items: dialog shows count, cancel keeps items, confirm removes only checked ones
+    await page.evaluate(() => { Editor.checklistBatch('deleteChecked'); });
+    await dialog.waitFor();
+    assert.match((await dialog.textContent()) || '', /2 个待办项/);
+    assert.equal(await liCount(), 3, 'nothing deleted while confirm dialog is open');
+    await dialog.locator('.modal-btn:has-text("取消")').click();
+    await dialog.waitFor({ state: 'detached' });
+    assert.equal(await liCount(), 3, 'cancel keeps checked items');
+    await page.evaluate(() => { Editor.checklistBatch('deleteChecked'); });
+    await dialog.waitFor();
+    await dialog.locator('.modal-btn.danger').click();
+    await dialog.waitFor({ state: 'detached' });
+    assert.deepEqual(await page.locator('#editor ul.checklist li').allTextContents(), ['未完成']);
+
+    // No checked items left: no dialog, just a toast
+    await page.evaluate(() => { Editor.checklistBatch('deleteChecked'); });
+    await page.waitForTimeout(80);
+    assert.equal(await dialog.count(), 0, 'no confirm dialog when nothing is checked');
+    assert.match((await page.locator('#toast').textContent()) || '', /没有已勾选的项目/);
+
+    // Remove attachment: dialog names the file, Esc keeps it, confirm removes it
+    await page.locator('#editor .att-card button[data-tip="移除附件"]').click();
+    await dialog.waitFor();
+    assert.match((await dialog.textContent()) || '', /计划书\.docx/);
+    assert.equal(await cardCount(), 1, 'attachment kept while confirm dialog is open');
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
+    assert.equal(await cardCount(), 1, 'Esc keeps attachment');
+    await page.locator('#editor .att-card button[data-tip="移除附件"]').click();
+    await dialog.waitFor();
+    await dialog.locator('.modal-btn.danger').click();
+    await dialog.waitFor({ state: 'detached' });
+    assert.equal(await cardCount(), 0, 'confirm removes attachment');
 
     await context.close();
   }

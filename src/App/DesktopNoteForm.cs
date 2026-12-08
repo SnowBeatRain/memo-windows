@@ -29,6 +29,7 @@ namespace MemoV2
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
         [DllImport("user32.dll")] static extern bool IsChild(IntPtr parent, IntPtr child);
+        [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
         [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
         [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
         [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int cmd);
@@ -46,6 +47,7 @@ namespace MemoV2
         const uint EVENT_SYSTEM_MINIMIZESTART = 0x0016;
         const uint EVENT_SYSTEM_MINIMIZEEND = 0x0017;
         const uint WINEVENT_OUTOFCONTEXT = 0x0000;
+        const uint GW_OWNER = 4;
         const int WM_DPICHANGED = 0x02E0;
 
         public const string PageUrl = "https://app.memo/sticky.html";
@@ -282,9 +284,21 @@ namespace MemoV2
             }
         }
 
+        internal static bool IsSameOrOwnedWindow(IntPtr selfHandle, IntPtr candidate)
+        {
+            if (selfHandle == IntPtr.Zero || candidate == IntPtr.Zero) return false;
+            IntPtr cur = candidate;
+            for (int depth = 0; depth < 8 && cur != IntPtr.Zero; depth++)
+            {
+                if (cur == selfHandle || IsChild(selfHandle, cur)) return true;
+                cur = GetWindow(cur, GW_OWNER);
+            }
+            return false;
+        }
+
         bool IsOwnWindow(IntPtr hwnd)
         {
-            return hwnd != IntPtr.Zero && (hwnd == Handle || IsChild(Handle, hwnd));
+            return IsHandleCreated && IsSameOrOwnedWindow(Handle, hwnd);
         }
 
         void ActivateForm()
